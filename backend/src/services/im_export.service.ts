@@ -1,9 +1,28 @@
-import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { google } from 'googleapis';
-import { parse } from "json2csv";
 import * as user_service from './user.service';
 
 import path from 'path';
+
+export interface teamMemberUser {
+    prenom: string;
+    nom: string;
+    ce: boolean;
+    equipe: string | null;
+}
+
+export interface busUser {
+    id: number;
+    prenom: string;
+    nom: string;
+    mail: string;
+    telephone: string;
+    nouveau: boolean;
+    ce: boolean;
+    num_equipe: number | null;
+    benevole: boolean;
+    orga: boolean;
+    majeur: boolean;
+}
 
 const keyFilePath = path.resolve(__dirname, '../utils/google_credentials.json');
 
@@ -14,11 +33,7 @@ const jwtClient = new google.auth.JWT({
 });
 
 // Fonction pour écrire dans Google Sheets
-export const writeToGoogleSheet = async (
-    spreadsheetId: string,
-    range: string,
-    values: any[][]
-) => {
+export const writeToGoogleSheet = async (spreadsheetId: string, range: string, values: any[][]) => {
     try {
         // Crée un client Sheets en utilisant JWT pour l'authentification
         const sheets = google.sheets({ version: 'v4', auth: jwtClient });
@@ -35,26 +50,26 @@ export const writeToGoogleSheet = async (
 
         console.log(`Données envoyées à Google Sheets dans la plage ${range}`);
     } catch (error) {
-        console.error('Erreur lors de l\'écriture dans Google Sheets:', error);
+        console.error("Erreur lors de l'écriture dans Google Sheets:", error);
         throw error;
     }
 };
 
-export const exportUsersToCSV = async (): Promise<string> => {
+export const exportBus = async (): Promise<busUser[]> => {
     const users = await user_service.getUsersAll();
 
-    const formattedUsers = users.map(u => {
+    const formattedUsers = users.map((u) => {
         const isOrga = u.roles && u.roles.length > 0;
-        const isCE = u.permission === "Student" && u.teamId !== null;
-        const isBenevole = u.roles.some(role => role.roleName === "Bénévole");
+        const isCE = u.permission === 'Student' && u.teamId !== null;
+        const isBenevole = u.roles.some((role) => role.roleName === 'Bénévole');
 
         return {
             id: u.id,
-            prenom: u.first_name ?? "",
-            nom: u.last_name ?? "",
-            mail: u.email ?? "",
-            telephone: u.contact ?? "",
-            nouveau: u.permission === "Nouveau",
+            prenom: u.first_name ?? '',
+            nom: u.last_name ?? '',
+            mail: u.email ?? '',
+            telephone: u.contact ?? '',
+            nouveau: u.permission === 'Nouveau',
             ce: isCE,
             num_equipe: u.teamId ?? null,
             benevole: isBenevole,
@@ -63,22 +78,21 @@ export const exportUsersToCSV = async (): Promise<string> => {
         };
     });
 
-    const csv = parse(formattedUsers, {
-        fields: [
-            "id", "prenom", "nom", "mail", "telephone",
-            "nouveau", "ce", "num_equipe", "benevole", "orga", "majeur", "bus_manual"
-        ]
+    return formattedUsers;
+};
+
+export const exportTeamMembers = async (): Promise<teamMemberUser[]> => {
+    const usersInTeams = (await user_service.getUsersAll()).filter((u) => u.teamId !== null);
+
+    const formattedUsers = usersInTeams.map((u) => {
+        const isCE = u.permission === 'Student' && u.teamId !== null;
+        return {
+            prenom: u.first_name ?? '',
+            nom: u.last_name ?? '',
+            ce: isCE,
+            equipe: u.teamName,
+        };
     });
 
-    const exportDir = path.join(__dirname, "../../exports/bus");
-    const filePath = path.join(exportDir, "bus.csv");
-
-    if (!existsSync(exportDir)) {
-        mkdirSync(exportDir, { recursive: true });
-    }
-
-    writeFileSync(filePath, csv);
-
-    return filePath;
-
+    return formattedUsers;
 };

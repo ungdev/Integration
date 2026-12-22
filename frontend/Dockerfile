@@ -22,6 +22,8 @@ ARG VITE_BDE_SIRET=""
 ARG VITE_BDE_SIREN=""
 ARG VITE_DPO_EMAIL=""
 ARG VITE_DPO_NAME=""
+ARG VITE_APP_VERSION=""
+ARG VITE_RELEASE_URL=""
 
 ENV VITE_CAS_LOGIN_URL=${VITE_CAS_LOGIN_URL}
 ENV VITE_SERVICE_URL=${VITE_SERVICE_URL}
@@ -44,21 +46,28 @@ ENV VITE_BDE_SIRET=${VITE_BDE_SIRET}
 ENV VITE_BDE_SIREN=${VITE_BDE_SIREN}
 ENV VITE_DPO_EMAIL=${VITE_DPO_EMAIL}
 ENV VITE_DPO_NAME=${VITE_DPO_NAME}
+ENV VITE_APP_VERSION=${VITE_APP_VERSION}
+ENV VITE_RELEASE_URL=${VITE_RELEASE_URL}
 
-COPY package.json package-lock.json ./
-RUN npm install -g npm@latest
-RUN npm install
+# COPY package.json package-lock.json ./
+# RUN npm install -g npm@latest
+# RUN npm install
+
+RUN corepack enable
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+
+RUN pnpm install --frozen-lockfile
 
 COPY . .
+
 RUN npm run build
 
-FROM node:23-slim AS runner
-WORKDIR /app
+FROM nginx:alpine AS runner
 
-RUN npm install -g serve
+COPY --from=builder /app/dist /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-COPY --from=builder /app/dist ./dist
+EXPOSE 80
 
-EXPOSE 4000
-
-CMD ["serve", "-s", "dist", "-l", "4000"]
+CMD ["nginx", "-g", "daemon off;"]

@@ -8,6 +8,9 @@ backend/uploads/
 backend/exports/
 backend/dist
 
+# Client Prisma généré par `prisma generate`
+backend/src/prisma/build/
+
 # Autres dossiers à ignorer
 .vscode/
 
@@ -17,3 +20,5 @@ backend/dist
 *.env
 *.pem
 google_credentials.json
+
+graphify-out/

@@ -1,7 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../db';
-import { vssqcmanswerSchema } from '../../schemas/Relational/vssqcmanswer.schema';
-import { vssqcmquestionSchema } from '../../schemas/Basic/vssqcmquestion.schema';
+import { db } from '../../prisma/db';
 
 type SeedQuestion = {
     question: string;
@@ -314,73 +311,45 @@ const qcmQuestions: SeedQuestion[] = [
     },
 ];
 
-const ensureTranslationColumns = async () => {
-    await db.execute(sql`ALTER TABLE "vssqcmquestion" ADD COLUMN IF NOT EXISTS "question_en" text;`);
-    await db.execute(sql`ALTER TABLE "vssqcmanswer" ADD COLUMN IF NOT EXISTS "answer_en" text;`);
-};
-
 const updateQuestionTranslations = async () => {
     for (const seedQuestion of qcmQuestions) {
-        await db
-            .update(vssqcmquestionSchema)
-            .set({ question_en: seedQuestion.questionEn })
-            .where(eq(vssqcmquestionSchema.question, seedQuestion.question));
-
-        const [question] = await db
-            .select({ id: vssqcmquestionSchema.id })
-            .from(vssqcmquestionSchema)
-            .where(eq(vssqcmquestionSchema.question, seedQuestion.question));
-
-        if (!question) {
-            continue;
-        }
+        await db.vssqcmquestion.updateMany({
+            where: { question: seedQuestion.question },
+            data: { question_en: seedQuestion.questionEn },
+        });
 
         for (const seedAnswer of seedQuestion.answers) {
-            await db
-                .update(vssqcmanswerSchema)
-                .set({ answer_en: seedAnswer.answerEn })
-                .where(
-                    and(
-                        eq(vssqcmanswerSchema.questionid, question.id),
-                        eq(vssqcmanswerSchema.answer, seedAnswer.answer),
-                    ),
-                );
+            await db.vssqcmanswer.updateMany({
+                where: { question: { question: seedQuestion.question }, answer: seedAnswer.answer },
+                data: { answer_en: seedAnswer.answerEn },
+            });
         }
     }
 };
 
 export const initQcmvss = async () => {
-    await ensureTranslationColumns();
+    const existingQuestion = await db.vssqcmquestion.findFirst();
 
-    const existingQuestion = await db.select().from(vssqcmquestionSchema).limit(1);
-
-    if (existingQuestion.length > 0) {
+    if (existingQuestion) {
         await updateQuestionTranslations();
         return;
     }
 
     for (const seedQuestion of qcmQuestions) {
-        const [createdQuestion] = await db
-            .insert(vssqcmquestionSchema)
-            .values({
+        await db.vssqcmquestion.create({
+            data: {
                 question: seedQuestion.question,
                 question_en: seedQuestion.questionEn,
                 points: seedQuestion.points,
                 type: seedQuestion.type,
-            })
-            .returning({ id: vssqcmquestionSchema.id });
-
-        if (!createdQuestion) {
-            throw new Error(`Question not inserted: ${seedQuestion.question}`);
-        }
-
-        await db.insert(vssqcmanswerSchema).values(
-            seedQuestion.answers.map((seedAnswer) => ({
-                questionid: createdQuestion.id,
-                answer: seedAnswer.answer,
-                answer_en: seedAnswer.answerEn,
-                is_correct: seedAnswer.is_correct,
-            })),
-        );
+                answers: {
+                    create: seedQuestion.answers.map((seedAnswer) => ({
+                        answer: seedAnswer.answer,
+                        answer_en: seedAnswer.answerEn,
+                        is_correct: seedAnswer.is_correct,
+                    })),
+                },
+            },
+        });
     }
 };

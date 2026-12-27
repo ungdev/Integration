@@ -1,10 +1,5 @@
-import { and, eq, inArray, not, or, sql } from 'drizzle-orm';
-import { db } from '../database/db';
-import { userSchema } from '../schemas/Basic/user.schema';
-import { userTeamsSchema } from '../schemas/Relational/userteams.schema';
-import { teamSchema } from '../schemas/Basic/team.schema';
-import { teamFactionSchema } from '../schemas/Relational/teamfaction.schema';
-import { MakerBattleAttributionSchema } from '../schemas/Relational/makerbattletribution.schema';
+import { db } from '../prisma/db';
+import type { maker_battle_attribution as MakerBattleAttribution, Prisma } from '../prisma/build/client';
 
 export interface UserWithTeamFaction {
     user_id: number;
@@ -26,68 +21,30 @@ export interface MakerBattleExport {
 const TEAM_SIZE = 6;
 const MAX_PLACEMENT_ATTEMPTS = 20;
 
-export const distributeGroups = async (group: string): Promise<void> => {
-    let usersWithTeamsFactions = [];
+const groupBranchFilters: Record<string, Prisma.usersWhereInput> = {
+    tc: { branch: { in: ['TC', 'IA_BACH'] } },
+    ri: { branch: 'RI' },
+    branch: { branch: { notIn: ['RI', 'TC', 'IA_BACH', 'MM'] } },
+};
 
-    if (group === 'tc') {
-        usersWithTeamsFactions = await db
-            .select({
-                user_id: userSchema.id,
-                team_id: userTeamsSchema.team_id,
-                faction_id: teamFactionSchema.faction_id,
-            })
-            .from(userSchema)
-            .innerJoin(userTeamsSchema, eq(userSchema.id, userTeamsSchema.user_id))
-            .innerJoin(teamSchema, eq(userTeamsSchema.team_id, teamSchema.id))
-            .innerJoin(teamFactionSchema, eq(teamSchema.id, teamFactionSchema.team_id))
-            .where(
-                and(
-                    eq(userSchema.permission, 'Nouveau'),
-                    or(eq(userSchema.branch, 'TC'), eq(userSchema.branch, 'IA_BACH')),
-                ),
-            );
-        usersWithTeamsFactions = usersWithTeamsFactions.map((user) => ({ ...user, group: 'tc' }));
-    } else if (group === 'ri') {
-        usersWithTeamsFactions = await db
-            .select({
-                user_id: userSchema.id,
-                team_id: userTeamsSchema.team_id,
-                faction_id: teamFactionSchema.faction_id,
-            })
-            .from(userSchema)
-            .innerJoin(userTeamsSchema, eq(userSchema.id, userTeamsSchema.user_id))
-            .innerJoin(teamSchema, eq(userTeamsSchema.team_id, teamSchema.id))
-            .innerJoin(teamFactionSchema, eq(teamSchema.id, teamFactionSchema.team_id))
-            .where(and(eq(userSchema.permission, 'Nouveau'), eq(userSchema.branch, 'RI')));
-        usersWithTeamsFactions = usersWithTeamsFactions.map((user) => ({ ...user, group: 'ri' }));
-    } else if (group === 'branch') {
-        usersWithTeamsFactions = await db
-            .select({
-                user_id: userSchema.id,
-                team_id: userTeamsSchema.team_id,
-                faction_id: teamFactionSchema.faction_id,
-            })
-            .from(userSchema)
-            .innerJoin(userTeamsSchema, eq(userSchema.id, userTeamsSchema.user_id))
-            .innerJoin(teamSchema, eq(userTeamsSchema.team_id, teamSchema.id))
-            .innerJoin(teamFactionSchema, eq(teamSchema.id, teamFactionSchema.team_id))
-            .where(
-                and(
-                    eq(userSchema.permission, 'Nouveau'),
-                    not(
-                        or(
-                            eq(userSchema.branch, 'RI'),
-                            eq(userSchema.branch, 'TC'),
-                            eq(userSchema.branch, 'IA_BACH'),
-                            eq(userSchema.branch, 'MM'),
-                        ),
-                    ),
-                ),
-            );
-        usersWithTeamsFactions = usersWithTeamsFactions.map((user) => ({ ...user, group: 'branch' }));
-    } else {
+export const distributeGroups = async (group: string): Promise<void> => {
+    if (!Object.keys(groupBranchFilters).includes(group)) {
         throw new Error(`Unknown group: ${group}`);
     }
+
+    const users = await db.users.findMany({
+        where: { permission: 'Nouveau', ...groupBranchFilters[group] },
+        select: {
+            id: true,
+            user_teams: { select: { team: { select: { id: true, team_faction: { select: { faction_id: true } } } } } },
+        },
+    });
+
+    const usersWithTeamsFactions: UserWithTeamFaction[] = users.flatMap((user) =>
+        user.user_teams.flatMap(({ team }) =>
+            team.team_faction.map(({ faction_id }) => ({ user_id: user.id, team_id: team.id, faction_id, group })),
+        ),
+    );
 
     if (usersWithTeamsFactions.length === 0) {
         return;
@@ -119,7 +76,7 @@ export const distributeGroups = async (group: string): Promise<void> => {
         allTeams.push(...teamsForFaction);
     }
 
-    const rows: MakerBattleAttributionSchema[] = [];
+    const rows: MakerBattleAttribution[] = [];
     let globalTeamId = 1;
 
     for (const team of allTeams) {
@@ -136,18 +93,11 @@ export const distributeGroups = async (group: string): Promise<void> => {
     }
 
     if (rows.length > 0) {
-        await db
-            .insert(MakerBattleAttributionSchema)
-            .values(rows)
-            .onConflictDoUpdate({
-                target: MakerBattleAttributionSchema.user_id,
-                set: {
-                    maker_team_id: sql`excluded.maker_team_id`,
-                    table: sql`excluded.table`,
-                    faction_id: sql`excluded.faction_id`,
-                    group: sql`excluded.group`,
-                },
-            });
+        // Remplace les attributions existantes de ces utilisateurs
+        await db.$transaction([
+            db.maker_battle_attribution.deleteMany({ where: { user_id: { in: rows.map((row) => row.user_id) } } }),
+            db.maker_battle_attribution.createMany({ data: rows }),
+        ]);
     }
 
     return;
@@ -261,19 +211,13 @@ export const generateTeams = (users: UserWithTeamFaction[], numberOfTeams: numbe
 };
 
 export const placeTeamsOnTables = async (groups: string[]): Promise<void> => {
-    await db
-        .update(MakerBattleAttributionSchema)
-        .set({ table: null })
-        .where(inArray(MakerBattleAttributionSchema.group, groups));
+    await db.maker_battle_attribution.updateMany({ where: { group: { in: groups } }, data: { table: null } });
 
-    const teams = await db
-        .selectDistinct({
-            maker_team_id: MakerBattleAttributionSchema.maker_team_id,
-            group: MakerBattleAttributionSchema.group,
-            faction_id: MakerBattleAttributionSchema.faction_id,
-        })
-        .from(MakerBattleAttributionSchema)
-        .where(inArray(MakerBattleAttributionSchema.group, groups));
+    const teams = await db.maker_battle_attribution.findMany({
+        where: { group: { in: groups } },
+        select: { maker_team_id: true, group: true, faction_id: true },
+        distinct: ['maker_team_id', 'group', 'faction_id'],
+    });
     if (teams.length === 0) return;
 
     const groupsMap = new Map();
@@ -320,46 +264,24 @@ export const placeTeamsOnTables = async (groups: string[]): Promise<void> => {
     }
 
     for (const assignment of assignments) {
-        await db
-            .update(MakerBattleAttributionSchema)
-            .set({
-                table: assignment.table,
-            })
-            .where(
-                and(
-                    eq(MakerBattleAttributionSchema.maker_team_id, assignment.maker_team_id),
-                    eq(MakerBattleAttributionSchema.group, assignment.group),
-                ),
-            );
+        await db.maker_battle_attribution.updateMany({
+            where: { maker_team_id: assignment.maker_team_id, group: assignment.group },
+            data: { table: assignment.table },
+        });
     }
 };
 
 export const getUserTeam = async (userId: number): Promise<{ team_id: number; table: number } | undefined> => {
-    const result = await db
-        .select({
-            team_id: MakerBattleAttributionSchema.maker_team_id,
-            table: MakerBattleAttributionSchema.table,
-        })
-        .from(MakerBattleAttributionSchema)
-        .where(eq(MakerBattleAttributionSchema.user_id, userId));
+    const attribution = await db.maker_battle_attribution.findUnique({ where: { user_id: userId } });
 
-    return result[0];
+    return attribution ? { team_id: attribution.maker_team_id, table: attribution.table } : undefined;
 };
 
 export const exportGroups = async (group: string): Promise<MakerBattleExport[]> => {
-    const teams = await db
-        .selectDistinct({
-            first_name: userSchema.first_name,
-            last_name: userSchema.last_name,
-            user_id: MakerBattleAttributionSchema.user_id,
-            group: MakerBattleAttributionSchema.group,
-            faction_id: MakerBattleAttributionSchema.faction_id,
-            maker_team_id: MakerBattleAttributionSchema.maker_team_id,
-            table: MakerBattleAttributionSchema.table,
-        })
-        .from(MakerBattleAttributionSchema)
-        .innerJoin(userSchema, eq(MakerBattleAttributionSchema.user_id, userSchema.id))
-        .where(eq(MakerBattleAttributionSchema.group, group));
+    const attributions = await db.maker_battle_attribution.findMany({
+        where: { group },
+        include: { user: { select: { first_name: true, last_name: true } } },
+    });
 
-    return teams;
+    return attributions.map(({ user, ...attribution }) => ({ ...user, ...attribution }));
 };

@@ -1,0 +1,92 @@
+model users {
+  id                       Int                       @id @default(autoincrement())
+  first_name               String?
+  last_name                String?
+  email                    String?                   @unique(map: "users_email_unique")
+  majeur                   Boolean?
+  male                     Boolean?
+  branch                   String?
+  contact                  String?
+  password                 String?
+  permission               String?                   @default("Nouveau") // Par défaut, le rôle sera "Nouveau"
+  discord_id               String?
+  created_at               DateTime?                 @default(now()) @db.Timestamp(6)
+  vss_form                 vss_form?                 @default(pending)
+  bus_attribution          bus_attribution?
+  challenges               challenges[]
+  challenges_validated     challenge_validation[]    @relation("validated_by_admin")
+  challenges_added         challenge_validation[]    @relation("added_by_admin")
+  challenges_targeted      challenge_validation[]    @relation("target_user")
+  maker_battle_attribution maker_battle_attribution?
+  registration_tokens      registration_tokens[]
+  respo_permanences        respo_permanences[]
+  tents_as_user_1          user_tent[]               @relation("tent_user_1")
+  tents_as_user_2          user_tent[]               @relation("tent_user_2")
+  user_informations        user_informations?
+  user_permanences         user_permanences[]
+  user_preferences         user_preferences[]
+  user_roles               user_roles[]
+  user_teams               user_teams[]
+}
+
+model user_informations {
+  user_id                 Int     @id
+  emergency_contact_name  String?
+  emergency_contact_phone String?
+  user                    users   @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_informations_user_id_users_id_fk")
+}
+
+model user_preferences {
+  user_id Int
+  role_id Int
+  role    roles @relation(fields: [role_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_preferences_role_id_roles_id_fk")
+  user    users @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_preferences_user_id_users_id_fk")
+
+  @@id([user_id, role_id], map: "user_preferences_user_id_role_id_pk")
+}
+
+model registration_tokens {
+  id         Int       @id @default(autoincrement())
+  user_id    Int
+  token      String    @unique(map: "registration_tokens_token_unique")
+  expires_at DateTime  @db.Timestamp(6)
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+  user       users     @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "registration_tokens_user_id_users_id_fk")
+}
+
+// Seule différence avec le schéma Drizzle : la table n'avait pas de clé primaire, Prisma en exige une.
+model user_roles {
+  user_id Int
+  role_id Int
+  role    roles @relation(fields: [role_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_roles_role_id_roles_id_fk")
+  user    users @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_roles_user_id_users_id_fk")
+
+  @@id([user_id, role_id], map: "user_roles_user_id_role_id_pk")
+}
+
+model user_teams {
+  user_id Int
+  team_id Int
+  team    teams @relation(fields: [team_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_teams_team_id_teams_id_fk")
+  user    users @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_teams_user_id_users_id_fk")
+
+  @@id([user_id, team_id], map: "user_teams_user_id_team_id_pk")
+}
+
+model bus_attribution {
+  user_id        Int    @id
+  bus            Int
+  departure_time String
+  user           users  @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "bus_attribution_user_id_users_id_fk")
+}
+
+model user_tent {
+  user_id_1  Int
+  user_id_2  Int
+  confirmed  Boolean?  @default(false) // optionnel : pour savoir si les deux ont validé
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+  user_1     users     @relation("tent_user_1", fields: [user_id_1], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_tent_user_id_1_users_id_fk")
+  user_2     users     @relation("tent_user_2", fields: [user_id_2], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "user_tent_user_id_2_users_id_fk")
+
+  @@id([user_id_1, user_id_2], map: "user_tent_user_id_1_user_id_2_pk")
+}

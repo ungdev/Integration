@@ -1,5 +1,6 @@
 import * as challenge_service from '../services/challenge.service';
 import { Created, Error, Ok, Unauthorized } from '../shared/http/responses';
+import { toNumber } from '../shared/utils/toNumber';
 import type { AppRequestHandler } from '../types/http';
 import type {
     CreateChallengeBody,
@@ -16,7 +17,13 @@ export const createChallenge: AppRequestHandler<CreateChallengeBody> = async (re
     const adminId = req.user.userId;
 
     try {
-        const challenge = await challenge_service.createChallenge(title, description, category, points, adminId);
+        const challenge = await challenge_service.createChallenge(
+            title,
+            description,
+            category,
+            toNumber(points),
+            adminId,
+        );
         Created(res, { msg: 'Challenge créé avec succès', data: challenge });
     } catch (err) {
         Error(res, { msg: 'Erreur lors de la création du challenge : ' + err });
@@ -44,9 +51,9 @@ export const validateChallenge: AppRequestHandler<ValidateChallengeBody> = async
 
     try {
         const validation = await challenge_service.validateChallenge({
-            challengeId,
+            challengeId: Number(challengeId),
             type,
-            targetId,
+            targetId: Number(targetId),
             validatedBy: adminId,
         });
         Ok(res, { msg: 'Challenge validé avec succès', data: validation });
@@ -58,7 +65,12 @@ export const unvalidateChallenge: AppRequestHandler<UnvalidateChallengeBody> = a
     const { challengeId, factionId, teamId, userId } = req.body;
 
     try {
-        const unvalidation = await challenge_service.unvalidateChallenge({ challengeId, factionId, teamId, userId });
+        const unvalidation = await challenge_service.unvalidateChallenge({
+            challengeId: Number(challengeId),
+            factionId: Number(factionId),
+            teamId: Number(teamId),
+            userId: Number(userId),
+        });
         Ok(res, { msg: 'Challenge invalidé avec succès', data: unvalidation });
     } catch (err) {
         Error(res, { msg: "Erreur lors de l'invalidation du challenge : " + err });
@@ -70,7 +82,13 @@ export const addPointsToFaction: AppRequestHandler<PointsBody> = async (req, res
     const { title, factionId, points, reason } = req.body;
 
     try {
-        const result = await challenge_service.modifyFactionPoints({ title, factionId, points, reason, adminId });
+        const result = await challenge_service.modifyFactionPoints({
+            title,
+            factionId: Number(factionId),
+            points: toNumber(points),
+            reason,
+            adminId,
+        });
         Ok(res, { msg: 'Points ajoutés à la faction', data: result });
     } catch (err) {
         Error(res, { msg: "Erreur lors de l'ajout de points : " + err });
@@ -84,7 +102,7 @@ export const removePointsFromFaction: AppRequestHandler<PointsBody> = async (req
     try {
         const result = await challenge_service.modifyFactionPoints({
             title,
-            factionId,
+            factionId: Number(factionId),
             points: -Math.abs(points),
             reason,
             adminId,
@@ -99,11 +117,11 @@ export const updateChallenge: AppRequestHandler<UpdateChallengeBody> = async (re
     const { id, title, description, category, points } = req.body;
     try {
         const updated = await challenge_service.modifyChallenge({
-            challengeId: id,
+            challengeId: Number(id),
             title,
             description,
             category,
-            points,
+            points: points === undefined ? undefined : toNumber(points),
         });
         Ok(res, { msg: 'Challenge mis à jour avec succès', data: updated });
     } catch (err) {

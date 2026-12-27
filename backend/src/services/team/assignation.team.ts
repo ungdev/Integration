@@ -1,7 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
-import { db } from '../../database/db';
-import { userSchema } from '../../schemas/Basic/user.schema';
-import { userTeamsSchema } from '../../schemas/Relational/userteams.schema';
+import { db } from '../../prisma/db';
 import type { StudentRow, TeamRow, TeamDistributionState, TeamAssignmentNotification } from '../../types/team';
 
 /**
@@ -19,14 +16,14 @@ const isFemale = (student: StudentRow) => {
 
 /**
  * Ajoute un utilisateur à une équipe en créant l'entrée correspondante
- * dans la table de liaison `userTeamsSchema`.
+ * dans la table de liaison `user_teams`.
  *
  * @param teamId - Identifiant de l'équipe cible.
  * @param userId - Identifiant de l'utilisateur à ajouter.
  * @returns Le résultat de l'insertion en base de données.
  */
 export const addTeamMember = async (teamId: number, userId: number) =>
-    await db.insert(userTeamsSchema).values({ user_id: userId, team_id: teamId });
+    await db.user_teams.create({ data: { user_id: userId, team_id: teamId } });
 
 /**
  * Compare deux équipes candidates afin de déterminer laquelle est
@@ -83,14 +80,10 @@ const buildTeamStates = async (candidateTeams: TeamRow[]) => {
     }
 
     const teamIds = candidateTeams.map((team) => team.teamId);
-    const assignedMembers = await db
-        .select({
-            teamId: userTeamsSchema.team_id,
-            male: userSchema.male,
-        })
-        .from(userTeamsSchema)
-        .innerJoin(userSchema, eq(userSchema.id, userTeamsSchema.user_id))
-        .where(inArray(userTeamsSchema.team_id, teamIds));
+    const assignedMembers = await db.user_teams.findMany({
+        where: { team_id: { in: teamIds } },
+        select: { team_id: true, user: { select: { male: true } } },
+    });
 
     const teamStates = new Map<number, TeamDistributionState>();
 
@@ -103,7 +96,7 @@ const buildTeamStates = async (candidateTeams: TeamRow[]) => {
     }
 
     for (const member of assignedMembers) {
-        const teamState = teamStates.get(member.teamId);
+        const teamState = teamStates.get(member.team_id);
 
         if (!teamState) {
             continue;
@@ -111,7 +104,7 @@ const buildTeamStates = async (candidateTeams: TeamRow[]) => {
 
         teamState.size += 1;
 
-        const maleValue: unknown = member.male;
+        const maleValue: unknown = member.user.male;
 
         if (maleValue === false || maleValue === 0) {
             teamState.girlsCount += 1;

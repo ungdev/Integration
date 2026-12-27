@@ -1,9 +1,9 @@
-FROM node:23-slim
+FROM node:24-slim
 
 WORKDIR /app
 
-# Install system dependencies (including PostgreSQL client)
-RUN apt-get update && apt-get install -y postgresql-client && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Install system dependencies (including PostgreSQL client, and OpenSSL for Prisma)
+RUN apt-get update && apt-get install -y openssl postgresql-client && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN corepack enable
 

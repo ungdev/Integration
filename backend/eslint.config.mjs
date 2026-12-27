@@ -8,6 +8,7 @@ export default tseslint.config(
     {
         ignores: [
             'dist/**',
+            'src/prisma/build/**',
             'node_modules/**',
             'src/database/migrations/**',
             'src/database/initdb/**',

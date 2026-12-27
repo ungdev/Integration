@@ -1,8 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
-import { db } from '../../database/db';
-import { factionSchema } from '../../schemas/Basic/faction.schema';
-import { teamSchema } from '../../schemas/Basic/team.schema';
-import { teamFactionSchema } from '../../schemas/Relational/teamfaction.schema';
+import { db } from '../../prisma/db';
 import { generateEmailHtml, sendEmail } from '../email.service';
 import type { TeamAssignmentNotification } from '../../types/team';
 import { email_from, email_concurrency } from '../../shared/secrets/secrets';
@@ -42,33 +38,26 @@ const sendEmailToNewAssignedStudents = async (notifications: TeamAssignmentNotif
     const uniqueTeamIds = [...new Set(notifications.map((n) => n.teamId))];
 
     // Récupération de toutes les équipes en DB
-    const teams = await db
-        .select({
-            teamId: teamSchema.id,
-            teamName: teamSchema.name,
-            socialLink: teamSchema.social_link,
-            factionName: factionSchema.name,
-        })
-        .from(teamSchema)
-        .innerJoin(teamFactionSchema, eq(teamFactionSchema.team_id, teamSchema.id))
-        .innerJoin(factionSchema, eq(factionSchema.id, teamFactionSchema.faction_id))
-        .where(inArray(teamSchema.id, uniqueTeamIds));
+    const teamFactions = await db.team_faction.findMany({
+        where: { team_id: { in: uniqueTeamIds } },
+        include: { team: true, faction: true },
+    });
 
     // Cache de données pour éviter les executions multiples de fonctions
     const teamCache = new Map<number, TeamAssignmentEmailData>();
     const htmlCache = new Map<number, string>();
 
     // Génération des datas et du template mail pour chaque équipe concernée
-    for (const team of teams) {
+    for (const { team, faction } of teamFactions) {
         const data = {
-            teamName: team.teamName,
-            factionName: team.factionName,
-            teamSocialLink: team.socialLink,
+            teamName: team.name,
+            factionName: faction.name,
+            teamSocialLink: team.social_link,
         };
 
-        teamCache.set(team.teamId, data);
+        teamCache.set(team.id, data);
 
-        htmlCache.set(team.teamId, generateEmailHtml('templateNotifyTeamAssignment', data));
+        htmlCache.set(team.id, generateEmailHtml('templateNotifyTeamAssignment', data));
     }
 
     const pLimit = await getPLimit();

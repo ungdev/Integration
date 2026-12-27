@@ -1,13 +1,11 @@
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
-import { eq } from 'drizzle-orm';
 import { JSDOM } from 'jsdom';
 import jwt from 'jsonwebtoken';
 import { cas_validate_url } from '../shared/secrets/secrets';
-import { db } from '../database/db';
-import { userSchema } from '../schemas/Basic/user.schema';
-import { registrationSchema } from '../schemas/Relational/registration.schema';
+import { db } from '../prisma/db';
 import { jwtSecret } from '../shared/secrets/secrets';
+import { omitUndefined } from '../shared/utils/omitUndefined';
 import type { AuthTokenUser } from '../types/auth';
 import * as role_service from './role.service';
 import * as user_service from './user.service';
@@ -77,17 +75,15 @@ export const registerUser = async (firstName: string, lastName: string, email: s
     const hashedPassword = await hashPassword(password);
 
     // Créer un nouvel utilisateur dans la base de données
-    const result = await db.insert(userSchema).values({
-        first_name: firstName,
-        last_name: lastName,
-        email: email,
-        password: hashedPassword,
-        permission: 'Nouveau',
+    await db.users.create({
+        data: omitUndefined({
+            first_name: firstName,
+            last_name: lastName,
+            email: email,
+            password: hashedPassword,
+            permission: 'Nouveau',
+        }),
     });
-
-    // Retourner le nouvel utilisateur
-    const newUser = result[0]; // `result` est un tableau avec l'utilisateur inséré
-    return newUser;
 };
 
 export const validateCASTicket = async (ticket: string) => {
@@ -134,7 +130,7 @@ export const parseUsernameFromCASResponse = async (response: string) => {
 /*================================================================================================================*/
 
 export const completeRegistration = async (token: string, password: string) => {
-    const [tokenRow] = await db.select().from(registrationSchema).where(eq(registrationSchema.token, token));
+    const tokenRow = typeof token === 'string' ? await db.registration_tokens.findUnique({ where: { token } }) : null;
 
     if (!tokenRow || new Date(tokenRow.expires_at) < new Date()) {
         throw new Error('Token invalide ou expiré.');
@@ -142,31 +138,28 @@ export const completeRegistration = async (token: string, password: string) => {
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    await db
-        .update(userSchema)
-        .set({ password: hashedPassword, permission: 'Nouveau' })
-        .where(eq(userSchema.id, tokenRow.user_id));
-
-    // Supprimer le token
-    await db.delete(registrationSchema).where(eq(registrationSchema.id, tokenRow.id));
+    await db.$transaction([
+        db.users.update({
+            where: { id: tokenRow.user_id },
+            data: { password: hashedPassword, permission: 'Nouveau' },
+        }),
+        // Supprimer le token
+        db.registration_tokens.delete({ where: { id: tokenRow.id } }),
+    ]);
 };
 
 export const createRegistrationToken = async (userId: number) => {
     const token = randomBytes(32).toString('hex'); // Jeton bien sécurisé
     const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 90); // 90 jours
 
-    await db.insert(registrationSchema).values({
-        user_id: userId,
-        token,
-        expires_at: expiresAt,
-    });
+    await db.registration_tokens.create({ data: { user_id: userId, token, expires_at: expiresAt } });
 
     return token;
 };
 
 export const deleteUserRegistrationToken = async (userId: number) => {
     try {
-        await db.delete(registrationSchema).where(eq(registrationSchema.user_id, userId));
+        await db.registration_tokens.deleteMany({ where: { user_id: userId } });
         return;
     } catch (error) {
         throw new Error(error);

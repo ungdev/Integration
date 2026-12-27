@@ -1,0 +1,8 @@
+model maker_battle_attribution {
+  user_id       Int    @id
+  maker_team_id Int
+  faction_id    Int
+  table         Int?
+  group         String
+  user          users  @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "maker_battle_attribution_user_id_users_id_fk")
+}

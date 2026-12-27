@@ -1,0 +1,12 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/prisma/build"
+  moduleFormat        = "cjs"
+  importFileExtension = ""
+  // Sans ça, un `undefined` dans un `where` est ignoré : un deleteMany viderait toute la table.
+  previewFeatures     = ["strictUndefinedChecks"]
+}
+
+datasource db {
+  provider = "postgresql"
+}

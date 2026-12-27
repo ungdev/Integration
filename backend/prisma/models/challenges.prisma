@@ -1,0 +1,28 @@
+model challenges {
+  id          Int                    @id @default(autoincrement())
+  title       String
+  description String
+  category    String
+  points      Int
+  created_by  Int? // l'admin qui a créé le challenge
+  creator     users?                 @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenges_created_by_users_id_fk")
+  validations challenge_validation[]
+}
+
+model challenge_validation {
+  id                    Int        @id @default(autoincrement())
+  challenge_id          Int
+  validated_by_admin_id Int
+  validated_at          DateTime   @default(now()) @db.Timestamptz(6)
+  target_user_id        Int?
+  target_team_id        Int?
+  target_faction_id     Int?
+  points                Int // Nombre de points validés
+  added_by_admin_id     Int // Qui a validé les points
+  challenge             challenges @relation(fields: [challenge_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenge_validation_challenge_id_challenges_id_fk")
+  validated_by_admin    users      @relation("validated_by_admin", fields: [validated_by_admin_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenge_validation_validated_by_admin_id_users_id_fk")
+  added_by_admin        users      @relation("added_by_admin", fields: [added_by_admin_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenge_validation_added_by_admin_id_users_id_fk")
+  target_user           users?     @relation("target_user", fields: [target_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenge_validation_target_user_id_users_id_fk")
+  target_team           teams?     @relation(fields: [target_team_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenge_validation_target_team_id_teams_id_fk")
+  target_faction        factions?  @relation(fields: [target_faction_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "challenge_validation_target_faction_id_factions_id_fk")
+}

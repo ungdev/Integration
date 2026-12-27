@@ -1,0 +1,29 @@
+enum vss_form {
+  pending
+  toretry
+  validated
+  rejected
+}
+
+enum question_type {
+  single_choice
+  multiple_choice
+}
+
+model vssqcmquestion {
+  id          Int            @id @default(autoincrement())
+  question    String
+  question_en String?
+  points      Int
+  type        question_type
+  answers     vssqcmanswer[]
+}
+
+model vssqcmanswer {
+  id         Int            @id @default(autoincrement())
+  questionid Int
+  answer     String
+  answer_en  String?
+  is_correct Boolean
+  question   vssqcmquestion @relation(fields: [questionid], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "vssqcmanswer_questionid_vssqcmquestion_id_fk")
+}

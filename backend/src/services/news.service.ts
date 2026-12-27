@@ -1,6 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
-import { db } from "../database/db";
-import { type News, newsSchema } from "../schemas/Basic/news.schema";
+import { db } from '../prisma/db';
+import type { news as News } from '../prisma/build/client';
+import { omitUndefined } from '../shared/utils/omitUndefined';
 
 // Créer une actu
 export const createNews = async (
@@ -9,61 +9,46 @@ export const createNews = async (
     type: string,
     published: boolean,
     target: string,
-    image_url?: string
+    image_url?: string,
 ) => {
-    const newNews = {
-        title,
-        description,
-        type,
-        published,
-        target,
-        image_url
-    };
-
-    const result = await db.insert(newsSchema).values(newNews).returning();
-    return result[0];
+    return await db.news.create({
+        data: omitUndefined({ title, description, type, published, target, image_url }),
+    });
 };
 
 // Lister les actus
 export const getAllNews = async () => {
-    return await db.select().from(newsSchema).orderBy(desc(newsSchema.created_at));
+    return await db.news.findMany({ orderBy: { created_at: 'desc' } });
 };
 
 // Lister les actus publiées (pour l'onglet côté utilisateur)
 export const getPublishedNews = async () => {
-    return await db.select().from(newsSchema).where(eq(newsSchema.published, true)).orderBy(desc(newsSchema.created_at));
+    return await db.news.findMany({ where: { published: true }, orderBy: { created_at: 'desc' } });
 };
 
 // Filtrer par type
 export const getPublishedNewsByType = async (type: string) => {
-    return await db.select().from(newsSchema)
-        .where(and(eq(newsSchema.published, true), eq(newsSchema.type, type)))
-        .orderBy(desc(newsSchema.created_at));
+    return await db.news.findMany({
+        where: { published: true, type: { equals: type } },
+        orderBy: { created_at: 'desc' },
+    });
 };
 
 // Publier une actu
 export const publishNews = async (id: number) => {
-    await db.update(newsSchema).set({ published: true }).where(eq(newsSchema.id, id)).returning();
+    await db.news.updateMany({ where: { id }, data: { published: true } });
 };
 
 export const deleteNews = async (newsId: number) => {
-    await db.delete(newsSchema).where(eq(newsSchema.id, newsId));
-}
+    await db.news.deleteMany({ where: { id: newsId } });
+};
 
-export const updateNews = async (
-    id: number,
-    updates: Partial<News>
-) => {
-    const result = await db
-        .update(newsSchema)
-        .set(updates)
-        .where(eq(newsSchema.id, id))
-        .returning();
+export const updateNews = async (id: number, updates: Partial<News>) => {
+    const [updated] = await db.news.updateManyAndReturn({ where: { id }, data: omitUndefined(updates) });
 
-    return result[0] ?? null;
+    return updated ?? null;
 };
 
 export const getNewsById = async (id: number) => {
-    const result = await db.select().from(newsSchema).where(eq(newsSchema.id, id));
-    return result[0] ?? null;
+    return await db.news.findUnique({ where: { id } });
 };

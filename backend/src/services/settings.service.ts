@@ -1,8 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
-import { db } from '../database/db';
-import { eventSchema } from '../schemas/Basic/event.schema';
-import { teamSchema } from '../schemas/Basic/team.schema';
-import { teamShotgunSchema } from '../schemas/Relational/teamshotgun.schema';
+import { db } from '../prisma/db';
 
 export const settingColumns = {
     preRegistration: 'pre_registration_open',
@@ -11,7 +7,7 @@ export const settingColumns = {
     wei: 'wei_open',
     food: 'food_open',
     challenge: 'chall_open',
-    makerBattleGroup: 'maker_battle_group_open',
+    makerBattleGroup: 'chall_open', // FIXME: partage la colonne de `challenge`, comme avec Drizzle
 } as const;
 
 export type Setting = keyof typeof settingColumns;
@@ -33,7 +29,7 @@ export const settingDefinitions: SettingDefinition[] = [
     {
         key: 'makerBattleGroup',
         label: 'Groupes de défis TC & Branche (Affichage des groupes)',
-        column: 'maker_battle_group_open',
+        column: 'chall_open',
         roles: [],
     },
 ];
@@ -41,12 +37,7 @@ export const settingDefinitions: SettingDefinition[] = [
 export const isSetting = (setting: string): setting is Setting => setting in settingColumns;
 
 export const getSettingsStatus = async () => {
-    const events = await db.select().from(eventSchema);
-    if (events.length > 0) {
-        return events[0]; // Renvoie le premier événement s'il existe
-    } else {
-        return null; // ou une valeur par défaut
-    }
+    return await db.events.findFirst();
 };
 
 export const getSettingStatus = async (setting: Setting) => {
@@ -76,41 +67,30 @@ export const getAvailableSettings = async (userPermission: string, userRoles: st
 export const getAllSettings = async () => getAvailableSettings('Admin', []);
 
 export const validateShotgun = async (teamId: number) => {
-    await db.transaction(async (tx) => {
-        await tx.insert(teamShotgunSchema).values({ team_id: teamId });
-    });
+    await db.team_shotgun.create({ data: { team_id: teamId } });
 };
 
 export const alreadyShotgun = async (teamId: number) => {
-    const shotgunTeam = await db
-        .select({ shotgunId: teamShotgunSchema.id })
-        .from(teamShotgunSchema)
-        .where(eq(teamShotgunSchema.team_id, teamId));
+    const shotgunTeam = await db.team_shotgun.findFirst({ where: { team_id: teamId } });
 
-    if (shotgunTeam[0]) {
-        return true;
-    } else {
-        return false;
-    }
+    return shotgunTeam !== null;
 };
 
 export const updateSettingStatus = async (setting: Setting, open: boolean) => {
-    return await db
-        .update(eventSchema)
-        .set({ [settingColumns[setting]]: open })
-        .returning();
+    return await db.events.updateManyAndReturn({ data: { [settingColumns[setting]]: open } });
 };
 
 export const getAllTeamShotguns = async () => {
-    return await db
-        .select({
-            id: teamShotgunSchema.id,
-            teamId: teamShotgunSchema.team_id,
-            timestamp: teamShotgunSchema.timestamp,
-            teamName: teamSchema.name,
-            teamType: teamSchema.type,
-        })
-        .from(teamShotgunSchema)
-        .leftJoin(teamSchema, eq(teamShotgunSchema.team_id, teamSchema.id))
-        .orderBy(asc(teamShotgunSchema.timestamp), asc(teamShotgunSchema.id));
+    const shotguns = await db.team_shotgun.findMany({
+        include: { team: { select: { name: true, type: true } } },
+        orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
+    });
+
+    return shotguns.map(({ id, team_id, timestamp, team }) => ({
+        id,
+        teamId: team_id,
+        timestamp,
+        teamName: team?.name ?? null,
+        teamType: team?.type ?? null,
+    }));
 };

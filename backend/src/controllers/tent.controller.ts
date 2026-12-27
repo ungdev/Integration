@@ -15,7 +15,7 @@ export const createTent: AppRequestHandler<CreateTentBody> = async (req, res) =>
     }
 
     try {
-        await tent_service.createTent(userId1, userId2);
+        await tent_service.createTent(userId1, Number(userId2));
         Ok(res, { msg: 'Tente réservée avec succès.' });
     } catch (err: any) {
         Error(res, { msg: err.message || 'Erreur lors de la création de la tente.' });
@@ -60,7 +60,9 @@ export const getAllTentPairs: AppRequestHandler = async (_req, res) => {
 };
 
 export const toggleTentConfirmation: AppRequestHandler<ToggleTentBody> = async (req, res) => {
-    const { userId1, userId2, confirmed } = req.body;
+    const userId1 = Number(req.body.userId1);
+    const userId2 = Number(req.body.userId2);
+    const { confirmed } = req.body;
 
     if (!userId1 || !userId2 || typeof confirmed !== 'boolean') {
         Error(res, { msg: 'Paramètres manquants ou invalides.' });

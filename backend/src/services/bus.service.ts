@@ -1,9 +1,7 @@
-import { eq } from "drizzle-orm";
-import fs from "fs";
-import Papa from "papaparse";
-import { db } from "../database/db";
-import { userSchema } from "../schemas/Basic/user.schema";
-import { busAttributionSchema } from "../schemas/Relational/busattribution.schema";
+import fs from 'fs';
+import Papa from 'papaparse';
+import { db } from '../prisma/db';
+import { toNumber } from '../shared/utils/toNumber';
 
 export interface BusAttribution {
     userId: number;
@@ -15,50 +13,53 @@ export interface BusAttribution {
 }
 
 type CsvBus = {
-    user_id: number;
-    bus: number;
+    user_id: string;
+    bus: string;
     departure_time: string;
 };
 
+const busAttributionSelect = {
+    bus: true,
+    departure_time: true,
+    user: { select: { id: true, first_name: true, last_name: true, email: true } },
+} as const;
+
+const toBusAttribution = ({
+    user,
+    bus,
+    departure_time,
+}: {
+    bus: number;
+    departure_time: string;
+    user: { id: number; first_name: string | null; last_name: string | null; email: string | null };
+}): BusAttribution => ({
+    userId: user.id,
+    firstName: user.first_name,
+    lastName: user.last_name,
+    email: user.email,
+    bus,
+    departure_time,
+});
+
 // Récupérer toutes les attributions bus + user
 export const getAllBusAttributions = async (): Promise<BusAttribution[]> => {
-    const results = await db
-        .select({
-            userId: userSchema.id,
-            firstName: userSchema.first_name,
-            lastName: userSchema.last_name,
-            email: userSchema.email,
-            bus: busAttributionSchema.bus,
-            departure_time: busAttributionSchema.departure_time
-        })
-        .from(busAttributionSchema)
-        .innerJoin(userSchema, eq(userSchema.id, busAttributionSchema.user_id));
+    const attributions = await db.bus_attribution.findMany({ select: busAttributionSelect });
 
-    return results;
+    return attributions.map(toBusAttribution);
 };
 
 // Récupérer une attribution précise par userId
 export const getBusAttributionByUserId = async (userId: number): Promise<BusAttribution | null> => {
-    const result = await db
-        .select({
-            userId: userSchema.id,
-            firstName: userSchema.first_name,
-            lastName: userSchema.last_name,
-            email: userSchema.email,
-            bus: busAttributionSchema.bus,
-            departure_time: busAttributionSchema.departure_time,
-        })
-        .from(busAttributionSchema)
-        .innerJoin(userSchema, eq(userSchema.id, busAttributionSchema.user_id))
-        .where(eq(busAttributionSchema.user_id, userId));
+    const attribution = await db.bus_attribution.findUnique({
+        where: { user_id: userId },
+        select: busAttributionSelect,
+    });
 
-    return result.length > 0 ? result[0] : null;
+    return attribution ? toBusAttribution(attribution) : null;
 };
 
-export const importBusFromCSV = async (
-    filePath: string
-): Promise<void> => {
-    const fileContent = fs.readFileSync(filePath, "utf8");
+export const importBusFromCSV = async (filePath: string): Promise<void> => {
+    const fileContent = fs.readFileSync(filePath, 'utf8');
 
     const { data, errors } = Papa.parse<CsvBus>(fileContent, {
         header: true,
@@ -66,16 +67,16 @@ export const importBusFromCSV = async (
     });
 
     if (errors.length > 0) {
-        console.error("CSV parsing errors:", errors);
-        throw new Error("Erreur lors du parsing du CSV.");
+        console.error('CSV parsing errors:', errors);
+        throw new Error('Erreur lors du parsing du CSV.');
     }
 
+    // Le CSV ne contient que des chaînes, et Prisma ne convertit pas les types
     const parsedData = data.map((r) => ({
-        user_id: r.user_id,
-        bus: r.bus,
+        user_id: toNumber(r.user_id),
+        bus: toNumber(r.bus),
         departure_time: r.departure_time,
-
     }));
 
-    await db.insert(busAttributionSchema).values(parsedData);
+    await db.bus_attribution.createMany({ data: parsedData });
 };

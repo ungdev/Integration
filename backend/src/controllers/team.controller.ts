@@ -1,4 +1,3 @@
-import { type Event } from '../schemas/Basic/event.schema';
 import * as settings_service from '../services/settings.service';
 import * as faction_service from '../services/faction.service';
 import * as team_service from '../services/team.service';
@@ -14,7 +13,7 @@ export const createNewTeam: AppRequestHandler<CreateTeamBody> = async (req, res)
             Error(res, { msg: "Il n'y a pas de nom d'équipe" });
             return;
         }
-        const status: Event = await settings_service.getSettingsStatus();
+        const status = await settings_service.getSettingsStatus();
         if (!status?.pre_registration_open) {
             Error(res, { msg: "L'enregistrement d'équipe est fermé." });
             return;
@@ -29,7 +28,8 @@ export const createNewTeam: AppRequestHandler<CreateTeamBody> = async (req, res)
         }
 
         // Check if any member already belongs to a team
-        for (const userId of members) {
+        const memberIds = members.map(Number);
+        for (const userId of memberIds) {
             const existingTeam = await team_service.getUserTeam(userId);
             if (existingTeam) {
                 Error(res, { msg: "Quelqu'un de la sélection a déjà une équipe." });
@@ -38,7 +38,7 @@ export const createNewTeam: AppRequestHandler<CreateTeamBody> = async (req, res)
         }
 
         // Create the new team if no one is already in a team
-        const newTeam = await team_service.createTeam(teamName, members);
+        const newTeam = await team_service.createTeam(teamName, memberIds);
         Ok(res, { msg: 'Équipe créée avec succès !', data: newTeam });
         return;
     } catch {
@@ -50,7 +50,7 @@ export const createNewTeamLight: AppRequestHandler<CreateTeamLightBody> = async 
     const { teamName, factionId } = req.body;
 
     try {
-        await team_service.createTeamLight(teamName, factionId);
+        await team_service.createTeamLight(teamName, factionId ? Number(factionId) : undefined);
         Ok(res, { msg: 'Equipe créée !' });
     } catch {
         Error(res, { msg: "Erreur lors de la création de l'équipe." });
@@ -95,7 +95,14 @@ export const modifyTeam: AppRequestHandler<ModifyTeamBody> = async (req, res) =>
             Error(res, { msg: 'teamID est requis pour la mise à jour.' });
         }
 
-        const updatedTeam = await team_service.modifyTeam(teamID, teamMembers, factionID, socialLink, teamName, type);
+        const updatedTeam = await team_service.modifyTeam(
+            Number(teamID),
+            teamMembers.map(Number),
+            factionID ? Number(factionID) : factionID,
+            socialLink,
+            teamName,
+            type,
+        );
         Ok(res, { data: updatedTeam });
     } catch (error) {
         console.error(error);
@@ -107,7 +114,7 @@ export const getTeamUsers: AppRequestHandler<unknown, TeamQuery> = async (req, r
     const { teamId } = req.query;
 
     try {
-        const teamUsers = await team_service.getTeamUsers(teamId);
+        const teamUsers = await team_service.getTeamUsers(Number(teamId));
         Ok(res, { data: teamUsers });
         return;
     } catch (error) {
@@ -133,7 +140,7 @@ export const getTeamFaction: AppRequestHandler<unknown, TeamQuery> = async (req,
     const { teamId } = req.query;
 
     try {
-        const factionId = await team_service.getTeamFaction(teamId);
+        const factionId = await team_service.getTeamFaction(Number(teamId));
         const teamFaction = await faction_service.getFaction(factionId);
         Ok(res, { data: teamFaction });
         return;

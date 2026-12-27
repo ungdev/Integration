@@ -40,11 +40,8 @@ export const register: AppRequestHandler<RegisterBody> = async (req, res) => {
     const { firstName, lastName, email, password } = req.body;
 
     try {
-        const newUser = await auth_service.registerUser(firstName, lastName, email, password);
-        Ok(res, {
-            msg: 'Utilisateur inscrit avec succès',
-            data: newUser,
-        });
+        await auth_service.registerUser(firstName, lastName, email, password);
+        Ok(res, { msg: 'Utilisateur inscrit avec succès' });
     } catch (err) {
         Error(res, { msg: err.message });
     }
@@ -237,7 +234,7 @@ export const resetPasswordUser: AppRequestHandler<RegistrationBody> = async (req
 };
 
 export const renewToken: AppRequestHandler<RenewTokenBody> = async (req, res) => {
-    const { userId } = req.body;
+    const userId = Number(req.body.userId);
 
     try {
         const userToken = await registration_service.getRegistrationByUserId(userId);

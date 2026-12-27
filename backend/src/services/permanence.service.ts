@@ -1,15 +1,8 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
 import fs from 'fs';
 import Papa from 'papaparse';
 import type { ConcurrentPermanencesEmailData, PermanenceEmailData } from '../types/email';
-import type {
-    ConcurrentPermanenceNotification,
-    CsvPermanence,
-    LightUser,
-    Notification,
-    Permanence,
-} from '../types/permanence';
-import { db } from '../database/db';
+import type { ConcurrentPermanenceNotification, CsvPermanence, Notification } from '../types/permanence';
+import { db } from '../prisma/db';
 import {
     AlreadyRegisteredError,
     PermanenceClosedError,
@@ -19,16 +12,19 @@ import {
     UnauthorizedError,
     UnregisterDeadlineError,
 } from '../errors/permanence.error';
-import { permanenceSchema } from '../schemas/Basic/permanence.schema';
-import { userSchema } from '../schemas/Basic/user.schema';
-import { respoPermanenceSchema, userPermanenceSchema } from '../schemas/Relational/userpermanences.schema';
+import { Prisma } from '../prisma/build/client';
 import { email_from } from '../shared/secrets/secrets';
+import { omitUndefined } from '../shared/utils/omitUndefined';
 import { generateEmailHtml, sendEmail } from './email.service';
 
+// Attente et durée max des transactions qui verrouillent une table : au-delà des valeurs par défaut de Prisma
+// (2s / 5s), pour que les inscriptions simultanées fassent la queue au lieu d'échouer.
+const lockingTransactionOptions = { maxWait: 30_000, timeout: 60_000 };
+
+const userSelect = { id: true, first_name: true, last_name: true, email: true } as const;
+
 export const getPermanenceById = async (permId: number) => {
-    const permanence = await db.query.permanenceSchema.findFirst({
-        where: eq(permanenceSchema.id, permId),
-    });
+    const permanence = await db.permanences.findUnique({ where: { id: permId } });
     if (!permanence) throw new PermanenceNotFoundError('Permanence introuvable');
     return permanence;
 };
@@ -37,9 +33,7 @@ export const getPermanenceById = async (permId: number) => {
 export const registerUserToPermanence = async (userId: number, permId: number) => {
     try {
         // Vérifications légères (sans verrouillage)
-        const user = await db.query.userSchema.findFirst({
-            where: eq(userSchema.id, userId),
-        });
+        const user = await db.users.findUnique({ where: { id: userId } });
         if (!user || (user.permission !== 'Student' && user.permission !== 'Admin')) {
             throw new UnauthorizedError('Unauthorized');
         }
@@ -60,37 +54,27 @@ export const registerUserToPermanence = async (userId: number, permId: number) =
         }
 
         // Transaction avec verrouillage de table complet
-        await db.transaction(async (tx) => {
+        await db.$transaction(async (tx) => {
             // 1. VERROUILLAGE COMPLET de la table permanences
-            await tx.execute(sql`LOCK TABLE permanences IN EXCLUSIVE MODE`);
+            await tx.$executeRaw`LOCK TABLE permanences IN EXCLUSIVE MODE`;
 
             // 2. UPDATE atomique avec condition - décrémente seulement si capacity > 0
-            const updateResult = await tx
-                .update(permanenceSchema)
-                .set({ capacity: sql`capacity - 1` })
-                .where(and(eq(permanenceSchema.id, permId), sql`capacity > 0`))
-                .returning({ newCapacity: permanenceSchema.capacity });
+            const { count } = await tx.permanences.updateMany({
+                where: { id: permId, capacity: { gt: 0 } },
+                data: { capacity: { decrement: 1 } },
+            });
 
             // 3. Si aucune ligne modifiée = pas de place disponible
-            if (updateResult.length === 0) {
+            if (count === 0) {
                 throw new PermanenceFullError('Permanence full');
             }
 
             // 4. Insérer l'utilisateur (seulement si l'UPDATE a réussi)
-            await tx.insert(userPermanenceSchema).values({
-                user_id: userId,
-                permanence_id: permId,
-            });
-        });
-    } catch (error: any) {
-        // Gestion des erreurs de contraintes de base de données
-        if (
-            error.code === '23505' || // Contrainte unique PostgreSQL
-            error.code === '23000' || // Contrainte d'intégrité générale
-            error.message?.includes('UNIQUE constraint') ||
-            error.message?.includes('duplicate key') ||
-            error.message?.includes('PRIMARY KEY constraint')
-        ) {
+            await tx.user_permanences.create({ data: { user_id: userId, permanence_id: permId } });
+        }, lockingTransactionOptions);
+    } catch (error) {
+        // P2002 : violation d'une contrainte d'unicité, l'utilisateur est déjà inscrit
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new AlreadyRegisteredError('Already registered');
         }
         // Re-lancer les autres erreurs
@@ -108,19 +92,14 @@ export const unregisterUserFromPermanence = async (userId: number, permId: numbe
     if (now > limitDate) throw new UnregisterDeadlineError('Too late to unregister');
 
     // Désinscrire l'utilisateur
-    await db
-        .delete(userPermanenceSchema)
-        .where(and(eq(userPermanenceSchema.user_id, userId), eq(userPermanenceSchema.permanence_id, permId)));
+    await db.user_permanences.deleteMany({ where: { user_id: userId, permanence_id: permId } });
 
     await modifyPermCap(permId, 1);
 };
 
 // 🔎 Voir toutes les permanences ouvertes
 export const listOpenPermanences = async () => {
-    return await db.query.permanenceSchema.findMany({
-        where: eq(permanenceSchema.is_open, true),
-        orderBy: permanenceSchema.start_at,
-    });
+    return await db.permanences.findMany({ where: { is_open: true }, orderBy: { start_at: 'asc' } });
 };
 
 // ➕ Créer une permanence
@@ -135,9 +114,8 @@ export const createPermanence = async (
     respoId: number,
 ) => {
     // Étape 1 : Création de la permanence
-    const [newPermanence] = await db
-        .insert(permanenceSchema)
-        .values({
+    const newPermanence = await db.permanences.create({
+        data: omitUndefined({
             name,
             description,
             location,
@@ -146,27 +124,18 @@ export const createPermanence = async (
             capacity,
             is_open: false,
             difficulty,
-        })
-        .returning({ id: permanenceSchema.id });
+        }),
+    });
 
     // Étape 2 : Ajout du responsable
-    if (newPermanence?.id && respoId) {
-        await db.insert(respoPermanenceSchema).values({
-            user_id: respoId,
-            permanence_id: newPermanence.id,
-        });
+    if (respoId) {
+        await db.respo_permanences.create({ data: { user_id: respoId, permanence_id: newPermanence.id } });
     }
 };
 
 export const deletePermanence = async (permId: number) => {
-    // Étape 1 : Supprimer les inscriptions des utilisateurs
-    await db.delete(userPermanenceSchema).where(eq(userPermanenceSchema.permanence_id, permId));
-
-    // Étape 2 : Supprimer les responsables associés
-    await db.delete(respoPermanenceSchema).where(eq(respoPermanenceSchema.permanence_id, permId));
-
-    // Étape 3 : Supprimer la permanence
-    await db.delete(permanenceSchema).where(eq(permanenceSchema.id, permId));
+    // Les inscriptions et les responsables associés sont supprimés en CASCADE
+    await db.permanences.deleteMany({ where: { id: permId } });
 };
 
 export const updatePermanence = async (
@@ -181,40 +150,28 @@ export const updatePermanence = async (
     respoId: number,
 ) => {
     // Étape 1 : Mise à jour de la permanence
-    await db
-        .update(permanenceSchema)
-        .set({
-            name,
-            description,
-            location,
-            start_at,
-            end_at,
-            capacity,
-            is_open: false,
-            difficulty,
-        })
-        .where(eq(permanenceSchema.id, permId));
+    await db.permanences.updateMany({
+        where: { id: permId },
+        data: { name, description, location, start_at, end_at, capacity, is_open: false, difficulty },
+    });
 
     // Étape 2 : Suppression des anciens responsables (si nécessaire)
-    await db.delete(respoPermanenceSchema).where(eq(respoPermanenceSchema.permanence_id, permId));
+    await db.respo_permanences.deleteMany({ where: { permanence_id: permId } });
 
     // Étape 3 : Ajout du nouveau responsable
     if (respoId) {
-        await db.insert(respoPermanenceSchema).values({
-            user_id: respoId,
-            permanence_id: permId,
-        });
+        await db.respo_permanences.create({ data: { user_id: respoId, permanence_id: permId } });
     }
 };
 
 // Ouvrir une permanence (Admin action)
 export const openPermanence = async (permId: number) => {
-    await db.update(permanenceSchema).set({ is_open: true }).where(eq(permanenceSchema.id, permId));
+    await db.permanences.updateMany({ where: { id: permId }, data: { is_open: true } });
 };
 
 // Fermer une permanence (Admin action)
 export const closePermanence = async (permId: number) => {
-    await db.update(permanenceSchema).set({ is_open: false }).where(eq(permanenceSchema.id, permId));
+    await db.permanences.updateMany({ where: { id: permId }, data: { is_open: false } });
 };
 
 // Modifier la capacité de la permanence
@@ -224,131 +181,94 @@ export const modifyPermCap = async (permId: number, factor: number) => {
 
     if (newPermCap < 0) throw new Error('Invalid capacity');
 
-    await db.update(permanenceSchema).set({ capacity: newPermCap }).where(eq(permanenceSchema.id, permId));
+    await db.permanences.updateMany({ where: { id: permId }, data: { capacity: newPermCap } });
 };
 
 // Voir ses permanences
 export const getMyPermanences = async (userId: number) => {
-    const userPerms = await db
-        .select({
-            id: permanenceSchema.id,
-            name: permanenceSchema.name,
-            start_at: permanenceSchema.start_at,
-            end_at: permanenceSchema.end_at,
-            location: permanenceSchema.location,
-        })
-        .from(userPermanenceSchema)
-        .innerJoin(permanenceSchema, eq(permanenceSchema.id, userPermanenceSchema.permanence_id))
-        .where(eq(userPermanenceSchema.user_id, userId));
+    const userPerms = await db.user_permanences.findMany({
+        where: { user_id: userId },
+        select: {
+            permanence: {
+                select: {
+                    id: true,
+                    name: true,
+                    start_at: true,
+                    end_at: true,
+                    location: true,
+                    respo_permanences: { select: { user: { select: userSelect } } },
+                },
+            },
+        },
+    });
 
-    // Ajout du responsables
-    const results = await Promise.all(
-        userPerms.map(async (perm) => {
-            const [respo] = await db
-                .select({
-                    id: userSchema.id,
-                    firstName: userSchema.first_name,
-                    lastName: userSchema.last_name,
-                    email: userSchema.email,
-                })
-                .from(respoPermanenceSchema)
-                .innerJoin(userSchema, eq(userSchema.id, respoPermanenceSchema.user_id))
-                .where(eq(respoPermanenceSchema.permanence_id, perm.id));
+    return userPerms.map(({ permanence: { respo_permanences, ...perm } }) => {
+        const respo = respo_permanences[0]?.user;
 
-            return {
-                ...perm,
-                respo: respo ?? null,
-            };
-        }),
-    );
-
-    return results;
+        return {
+            ...perm,
+            respo: respo
+                ? { id: respo.id, firstName: respo.first_name, lastName: respo.last_name, email: respo.email }
+                : null,
+        };
+    });
 };
 
 export const getAllPermanences = async () => {
-    const perms = await db.select().from(permanenceSchema);
+    const perms = await db.permanences.findMany({
+        include: { respo_permanences: { select: { user: { select: userSelect } } } },
+    });
 
-    const results = await Promise.all(
-        perms.map(async (perm) => {
-            const [respo] = await db
-                .select({
-                    userId: userSchema.id,
-                    firstName: userSchema.first_name,
-                    lastName: userSchema.last_name,
-                    email: userSchema.email,
-                })
-                .from(respoPermanenceSchema)
-                .innerJoin(userSchema, eq(userSchema.id, respoPermanenceSchema.user_id))
-                .where(eq(respoPermanenceSchema.permanence_id, perm.id));
+    return perms.map(({ respo_permanences, ...perm }) => {
+        const respo = respo_permanences[0]?.user;
 
-            return {
-                ...perm,
-                respo: respo ?? null,
-            };
-        }),
-    );
-
-    return results;
+        return {
+            ...perm,
+            respo: respo
+                ? { userId: respo.id, firstName: respo.first_name, lastName: respo.last_name, email: respo.email }
+                : null,
+        };
+    });
 };
 
 export const getUsersInPermanence = async (permId: number) => {
-    return await db
-        .select({
-            userId: userSchema.id,
-            firstName: userSchema.first_name,
-            lastName: userSchema.last_name,
-            claimed: userPermanenceSchema.claimed,
-        })
-        .from(userPermanenceSchema)
-        .innerJoin(userSchema, eq(userSchema.id, userPermanenceSchema.user_id))
-        .where(eq(userPermanenceSchema.permanence_id, permId));
+    const registrations = await db.user_permanences.findMany({
+        where: { permanence_id: permId },
+        select: { claimed: true, user: { select: userSelect } },
+    });
+
+    return registrations.map(({ claimed, user }) => ({
+        userId: user.id,
+        firstName: user.first_name,
+        lastName: user.last_name,
+        claimed,
+    }));
 };
 
 export const addUserToPermanence = async (userId: number, permId: number) => {
-    // Désinscrire l'utilisateur
-    await db.insert(userPermanenceSchema).values({
-        user_id: userId,
-        permanence_id: permId,
-    });
+    await db.user_permanences.create({ data: { user_id: userId, permanence_id: permId } });
 
     await modifyPermCap(permId, -1);
 };
 
 export const removeUserToPermanence = async (userId: number, permId: number) => {
-    await db
-        .delete(userPermanenceSchema)
-        .where(and(eq(userPermanenceSchema.user_id, userId), eq(userPermanenceSchema.permanence_id, permId)));
+    await db.user_permanences.deleteMany({ where: { user_id: userId, permanence_id: permId } });
 
     await modifyPermCap(permId, 1);
 };
 
 export const getAllPermanencesWithUsers = async () => {
-    // Récupère toutes les permanences
     const permanences = await getAllPermanences();
+    const registrations = await db.user_permanences.findMany({
+        select: { permanence_id: true, claimed: true, user: { select: userSelect } },
+    });
 
-    // Pour chaque permanence, on récupère les users associés avec leur statut claimed
-    const results = await Promise.all(
-        permanences.map(async (permanence) => {
-            const userRelations = await db
-                .select({
-                    id: userSchema.id,
-                    first_name: userSchema.first_name,
-                    last_name: userSchema.last_name,
-                    email: userSchema.email,
-                    claimed: userPermanenceSchema.claimed,
-                })
-                .from(userPermanenceSchema)
-                .innerJoin(userSchema, eq(userSchema.id, userPermanenceSchema.user_id))
-                .where(eq(userPermanenceSchema.permanence_id, permanence.id));
-
-            return {
-                ...permanence,
-                users: userRelations,
-            };
-        }),
-    );
-
-    return results;
+    return permanences.map((permanence) => ({
+        ...permanence,
+        users: registrations
+            .filter((registration) => registration.permanence_id === permanence.id)
+            .map(({ claimed, user }) => ({ ...user, claimed })),
+    }));
 };
 
 export const importPermanencesFromCSV = async (filePath: string): Promise<void> => {
@@ -375,79 +295,70 @@ export const importPermanencesFromCSV = async (filePath: string): Promise<void> 
         is_open: false,
     }));
 
-    await db.insert(permanenceSchema).values(parsedData);
+    await db.permanences.createMany({ data: parsedData });
 };
 
 export const isUserRespoOfPermanence = async (userId: number): Promise<boolean> => {
-    const respo = await db.select().from(respoPermanenceSchema).where(eq(respoPermanenceSchema.user_id, userId));
+    const respo = await db.respo_permanences.findFirst({ where: { user_id: userId } });
 
-    return respo.length > 0;
+    return respo !== null;
 };
 
 export const getPermanenceDetailsForRespo = async (respoId: number) => {
-    // Étape 1 : Trouver les permanences dont il est respo
-    const respos = await db.select().from(respoPermanenceSchema).where(eq(respoPermanenceSchema.user_id, respoId));
+    // Permanences dont il est respo, avec leurs membres
+    const permanences = await db.permanences.findMany({
+        where: { respo_permanences: { some: { user_id: respoId } } },
+        include: { user_permanences: { select: { claimed: true, user: { select: userSelect } } } },
+    });
 
-    const permanenceIds = respos.map((r) => r.permanence_id);
-    if (permanenceIds.length === 0) throw new Error('Pas de permanences');
+    if (permanences.length === 0) throw new Error('Pas de permanences');
 
-    // Étape 2 : Récupérer les permanences
-    const permanences = await db.select().from(permanenceSchema).where(inArray(permanenceSchema.id, permanenceIds));
-
-    // Étape 3 : Récupérer les membres avec infos utiles
-    const results = await Promise.all(
-        permanences.map(async (perm) => {
-            const members = await db
-                .select({
-                    id: userSchema.id,
-                    first_name: userSchema.first_name,
-                    last_name: userSchema.last_name,
-                    email: userSchema.email,
-                    claimed: userPermanenceSchema.claimed,
-                })
-                .from(userPermanenceSchema)
-                .innerJoin(userSchema, eq(userSchema.id, userPermanenceSchema.user_id))
-                .where(eq(userPermanenceSchema.permanence_id, perm.id));
-
-            return {
-                permanence: perm,
-                members,
-            };
-        }),
-    );
-
-    return results;
+    return permanences.map(({ user_permanences, ...permanence }) => ({
+        permanence,
+        members: user_permanences.map(({ claimed, user }) => ({ ...user, claimed })),
+    }));
 };
 
 export const claimMember = async (userId: number, permId: number, claimed: boolean) => {
-    await db
-        .update(userPermanenceSchema)
-        .set({ claimed })
-        .where(and(eq(userPermanenceSchema.user_id, userId), eq(userPermanenceSchema.permanence_id, permId)));
+    await db.user_permanences.updateMany({ where: { user_id: userId, permanence_id: permId }, data: { claimed } });
+};
+
+const getPermanencesWithMembers = async (permanenceIds: number[]): Promise<Notification[]> => {
+    const permanences = await db.permanences.findMany({
+        where: { id: { in: permanenceIds } },
+        include: { user_permanences: { select: { user: { select: userSelect } } } },
+        orderBy: { start_at: 'asc' },
+    });
+
+    return permanences.map(({ user_permanences, ...permanence }) => ({
+        permanence,
+        members: user_permanences.map(({ user }) => ({
+            id: user.id,
+            firstName: user.first_name,
+            lastName: user.last_name,
+            email: user.email,
+        })),
+    }));
 };
 
 export const getDailyNotifications = async (): Promise<Notification[]> => {
-    const permanences = await db.query.permanenceSchema.findMany({
-        where: sql`
-            ${permanenceSchema.start_at} >= CURRENT_DATE + INTERVAL '1 day'
-            AND ${permanenceSchema.start_at} < CURRENT_DATE + INTERVAL '2 day'
-        `,
-        orderBy: permanenceSchema.start_at,
-    });
+    const permanences = await db.$queryRaw<{ id: number }[]>`
+        SELECT id FROM permanences
+        WHERE start_at >= CURRENT_DATE + INTERVAL '1 day'
+            AND start_at < CURRENT_DATE + INTERVAL '2 day'
+    `;
 
-    return getMembersFromPermanences(permanences);
+    return getPermanencesWithMembers(permanences.map(({ id }) => id));
 };
 
 export const getHourlyNotifications = async (): Promise<Notification[]> => {
-    const permanences = await db.query.permanenceSchema.findMany({
-        where: sql`
-            ${permanenceSchema.start_at} >= now() + interval '1 hour'
-            AND ${permanenceSchema.start_at} < now() + interval '1 hour 5 minutes'
-        `,
-        orderBy: permanenceSchema.start_at,
-    });
+    const permanences = await db.$queryRaw<{ id: number }[]>`
+        SELECT id FROM permanences
+        WHERE start_at >= now() + INTERVAL '1 hour'
+            AND start_at < now() + INTERVAL '1 hour 5 minutes'
+    `;
 
-    return getMembersFromPermanences(permanences);
+    return getPermanencesWithMembers(permanences.map(({ id }) => id));
 };
 
 const findConcurrentItems = <T>(
@@ -480,29 +391,15 @@ const findConcurrentItems = <T>(
 };
 
 export const getConcurrentPermanenceNotifications = async (): Promise<ConcurrentPermanenceNotification[]> => {
-    const registrations = await db
-        .select({
-            userId: userSchema.id,
-            email: userSchema.email,
-            permanence: permanenceSchema,
-        })
-        .from(userPermanenceSchema)
-        .innerJoin(userSchema, eq(userSchema.id, userPermanenceSchema.user_id))
-        .innerJoin(permanenceSchema, eq(permanenceSchema.id, userPermanenceSchema.permanence_id));
+    const users = await db.users.findMany({
+        where: { user_permanences: { some: {} } },
+        select: { id: true, email: true, user_permanences: { select: { permanence: true } } },
+    });
 
-    const registrationsByUser = new Map<number, { email: string; permanences: Permanence[] }>();
-    for (const registration of registrations) {
-        if (!registration.email) continue;
-        const userRegistration = registrationsByUser.get(registration.userId) ?? {
-            email: registration.email,
-            permanences: [],
-        };
-        userRegistration.permanences.push(registration.permanence);
-        registrationsByUser.set(registration.userId, userRegistration);
-    }
+    return users.flatMap(({ id: userId, email, user_permanences }) => {
+        if (!email) return [];
 
-    return [...registrationsByUser.entries()].flatMap(([userId, userRegistration]) => {
-        const { email, permanences } = userRegistration;
+        const permanences = user_permanences.map(({ permanence }) => permanence);
         const concurrentPermanences = findConcurrentItems(
             permanences,
             (permanence) => permanence.start_at,
@@ -513,21 +410,9 @@ export const getConcurrentPermanenceNotifications = async (): Promise<Concurrent
 };
 
 export const getConcurrentPermanencesStatus = async (userId: number) => {
-    const permanences = await db
-        .select({
-            id: permanenceSchema.id,
-            name: permanenceSchema.name,
-            description: permanenceSchema.description,
-            location: permanenceSchema.location,
-            start_at: permanenceSchema.start_at,
-            end_at: permanenceSchema.end_at,
-            capacity: permanenceSchema.capacity,
-            is_open: permanenceSchema.is_open,
-            difficulty: permanenceSchema.difficulty,
-        })
-        .from(userPermanenceSchema)
-        .innerJoin(permanenceSchema, eq(permanenceSchema.id, userPermanenceSchema.permanence_id))
-        .where(eq(userPermanenceSchema.user_id, userId));
+    const permanences = await db.permanences.findMany({
+        where: { user_permanences: { some: { user_id: userId } } },
+    });
 
     const concurrentPermanences = findConcurrentItems(
         permanences,
@@ -542,27 +427,18 @@ export const getConcurrentPermanencesStatus = async (userId: number) => {
 };
 
 export const purgeConcurrentPermanences = async () => {
-    return db.transaction(async (tx) => {
-        await tx.execute(sql`LOCK TABLE user_permanences IN EXCLUSIVE MODE`);
+    return db.$transaction(async (tx) => {
+        await tx.$executeRaw`LOCK TABLE user_permanences IN EXCLUSIVE MODE`;
 
-        const registrations = await tx
-            .select({
-                userId: userPermanenceSchema.user_id,
-                permanenceId: permanenceSchema.id,
-                startAt: permanenceSchema.start_at,
-                endAt: permanenceSchema.end_at,
-                difficulty: permanenceSchema.difficulty,
-            })
-            .from(userPermanenceSchema)
-            .innerJoin(permanenceSchema, eq(permanenceSchema.id, userPermanenceSchema.permanence_id));
+        const registrations = await tx.user_permanences.findMany({
+            include: { permanence: { select: { start_at: true, end_at: true, difficulty: true } } },
+        });
 
         const registrationsByUser = new Map<number, typeof registrations>();
         for (const registration of registrations) {
-            if (registration.userId === null) continue;
-
-            const userRegistrations = registrationsByUser.get(registration.userId) ?? [];
+            const userRegistrations = registrationsByUser.get(registration.user_id) ?? [];
             userRegistrations.push(registration);
-            registrationsByUser.set(registration.userId, userRegistrations);
+            registrationsByUser.set(registration.user_id, userRegistrations);
         }
 
         let removedRegistrations = 0;
@@ -574,33 +450,28 @@ export const purgeConcurrentPermanences = async () => {
             while (true) {
                 const conflictingRegistrations = findConcurrentItems(
                     userRegistrations,
-                    (registration) => registration.startAt,
-                    (registration) => registration.endAt,
+                    (registration) => registration.permanence.start_at,
+                    (registration) => registration.permanence.end_at,
                 );
 
                 if (conflictingRegistrations.length === 0) break;
 
                 const lowestDifficulty = Math.min(
-                    ...conflictingRegistrations.map((registration) => registration.difficulty ?? 0),
+                    ...conflictingRegistrations.map((registration) => registration.permanence.difficulty ?? 0),
                 );
                 const lowestDifficultyRegistrations = conflictingRegistrations.filter(
-                    (registration) => (registration.difficulty ?? 0) === lowestDifficulty,
+                    (registration) => (registration.permanence.difficulty ?? 0) === lowestDifficulty,
                 );
                 const permanenceToRemove =
                     lowestDifficultyRegistrations[Math.floor(Math.random() * lowestDifficultyRegistrations.length)];
 
-                await tx
-                    .delete(userPermanenceSchema)
-                    .where(
-                        and(
-                            eq(userPermanenceSchema.user_id, userId),
-                            eq(userPermanenceSchema.permanence_id, permanenceToRemove.permanenceId),
-                        ),
-                    );
-                await tx
-                    .update(permanenceSchema)
-                    .set({ capacity: sql`capacity + 1` })
-                    .where(eq(permanenceSchema.id, permanenceToRemove.permanenceId));
+                await tx.user_permanences.deleteMany({
+                    where: { user_id: userId, permanence_id: permanenceToRemove.permanence_id },
+                });
+                await tx.permanences.updateMany({
+                    where: { id: permanenceToRemove.permanence_id },
+                    data: { capacity: { increment: 1 } },
+                });
 
                 const registrationIndex = userRegistrations.indexOf(permanenceToRemove);
                 userRegistrations.splice(registrationIndex, 1);
@@ -612,37 +483,7 @@ export const purgeConcurrentPermanences = async () => {
         }
 
         return { removedRegistrations, affectedUsers };
-    });
-};
-
-// Cette fonction est vouée à disparaitre lors du passage à Prisma, avec un simple "with"
-export const getMembersFromPermanences = async (
-    permanences: Permanence[],
-): Promise<
-    {
-        permanence: Permanence;
-        members: LightUser[];
-    }[]
-> => {
-    return await Promise.all(
-        permanences.map(async (perm) => {
-            const members = await db
-                .select({
-                    id: userSchema.id,
-                    firstName: userSchema.first_name,
-                    lastName: userSchema.last_name,
-                    email: userSchema.email,
-                })
-                .from(userPermanenceSchema)
-                .innerJoin(userSchema, eq(userSchema.id, userPermanenceSchema.user_id))
-                .where(eq(userPermanenceSchema.permanence_id, perm.id));
-
-            return {
-                permanence: perm,
-                members: members,
-            };
-        }),
-    );
+    }, lockingTransactionOptions);
 };
 
 export const sendNotifications = async (notifications: Notification[]) => {

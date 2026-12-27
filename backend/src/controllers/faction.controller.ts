@@ -17,7 +17,7 @@ export const getFaction: AppRequestHandler<unknown, FactionQuery> = async (req, 
     const { factionId } = req.query;
 
     try {
-        const faction = await faction_service.getFaction(factionId);
+        const faction = await faction_service.getFaction(Number(factionId));
         Ok(res, { data: faction });
         return;
     } catch {

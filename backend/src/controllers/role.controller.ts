@@ -20,7 +20,7 @@ export const updateUserPreferences: AppRequestHandler<PermissionBody> = async (r
             Error(res, { msg: 'Données invalides' });
         }
 
-        await role_service.updateUserPreferences(userId, roleIds);
+        await role_service.updateUserPreferences(userId, roleIds.map(Number));
         Ok(res, { msg: 'Préférences mises à jour avec succès' });
     } catch (error) {
         console.error(error);
@@ -66,10 +66,10 @@ export const addRoleToUser: AppRequestHandler<AddRoleBody> = async (req, res) =>
             Error(res, { msg: 'userId et roleIds requis' });
         }
 
-        for (const roleId of roleIds) {
-            const exists = await role_service.checkRoleUser(userId, roleId);
+        for (const roleId of roleIds.map(Number)) {
+            const exists = await role_service.checkRoleUser(Number(userId), roleId);
             if (exists.length === 0) {
-                await role_service.insertUserRole(userId, roleId);
+                await role_service.insertUserRole(Number(userId), roleId);
             }
         }
 
@@ -89,7 +89,7 @@ export const deleteRoleToUser: AppRequestHandler<DeleteRoleBody> = async (req, r
             Error(res, { msg: 'userId et roleId requis' });
         }
 
-        await role_service.removeRoleFromUser(userId, roleId);
+        await role_service.removeRoleFromUser(Number(userId), Number(roleId));
         Ok(res, { msg: 'Rôle supprimé avec succès' });
     } catch (error) {
         console.error(error);
@@ -146,7 +146,7 @@ export const addPointsToRole: AppRequestHandler<PointsBody> = async (req, res) =
             Error(res, { msg: 'roleId et points requis' });
         }
 
-        await role_service.addPointsToRole(roleId, points);
+        await role_service.addPointsToRole(Number(roleId), points);
         Ok(res, { msg: 'Points ajoutés avec succès' });
     } catch (error) {
         console.error(error);
@@ -163,7 +163,7 @@ export const removePointsFromRole: AppRequestHandler<PointsBody> = async (req, r
             Error(res, { msg: 'roleId et points requis' });
         }
 
-        await role_service.removePointsFromRole(roleId, points);
+        await role_service.removePointsFromRole(Number(roleId), points);
         Ok(res, { msg: 'Points retirés avec succès' });
     } catch (error) {
         console.error(error);

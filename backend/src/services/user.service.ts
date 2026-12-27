@@ -1,30 +1,24 @@
 import bcrypt from 'bcryptjs';
-import { eq } from 'drizzle-orm';
 import * as randomstring from 'randomstring';
-import { db } from '../database/db'; // Import de la connexion PostgreSQL
+import { db } from '../prisma/db';
+import { Prisma, type users as User } from '../prisma/build/client';
 import type { AdminCreateUserBody, CreateUserContactInformationBody, VssSubmissionPayload } from '../dto/user.dto';
-import { type User, userSchema } from '../schemas/Basic/user.schema';
-import { vssqcmquestionSchema } from '../schemas/Basic/vssqcmquestion.schema';
-import { vssqcmanswerSchema } from '../schemas/Relational/vssqcmanswer.schema';
-import { registrationSchema } from '../schemas/Relational/registration.schema';
 import * as auth_service from '../services/auth.service';
 import * as SIEP_Utils from '../shared/integrations/siep';
 import * as Banned_Service from './banned.service';
 import { createRegistrationToken } from './auth.service';
-import { getFaction } from './faction.service';
-import { getUserRoles } from './role.service';
-import { getTeam, getTeamFaction, getUserTeam } from './team.service';
-import { userInformationSchema } from '../schemas/Relational/userinformation.schema';
 import { addUserToRespondentStudentsList } from '../shared/integrations/billetweb';
 import { generateEmailHtml, sendEmail } from './email.service';
 import { email_from } from '../shared/secrets/secrets';
-import { MakerBattleAttributionSchema } from '../schemas/Relational/makerbattletribution.schema';
+import { omitUndefined } from '../shared/utils/omitUndefined';
 
 // Fonction pour récupérer un utilisateur par email
 export const getUserByEmail = async (email: string) => {
+    // L'email vient souvent tel quel du corps de la requête
+    if (typeof email !== 'string') return null;
+
     try {
-        const users = await db.select().from(userSchema).where(eq(userSchema.email, email));
-        return users[0];
+        return await db.users.findUnique({ where: { email } });
     } catch (err) {
         console.error("Erreur lors de la récupération de l'utilisateur par email:", err);
         throw new Error('Erreur de base de données');
@@ -33,22 +27,21 @@ export const getUserByEmail = async (email: string) => {
 
 export const getUserById = async (userId: number) => {
     try {
-        const user = await db
-            .select({
-                userId: userSchema.id,
-                firstName: userSchema.first_name,
-                lastName: userSchema.last_name,
-                email: userSchema.email,
-                majeur: userSchema.majeur,
-                branch: userSchema.branch,
-                contact: userSchema.contact,
-                permission: userSchema.permission,
-                discord_id: userSchema.discord_id,
-                vss_form: userSchema.vss_form,
-            })
-            .from(userSchema)
-            .where(eq(userSchema.id, userId));
-        return user[0];
+        const user = await db.users.findUnique({ where: { id: userId } });
+        if (!user) return undefined;
+
+        return {
+            userId: user.id,
+            firstName: user.first_name,
+            lastName: user.last_name,
+            email: user.email,
+            majeur: user.majeur,
+            branch: user.branch,
+            contact: user.contact,
+            permission: user.permission,
+            discord_id: user.discord_id,
+            vss_form: user.vss_form,
+        };
     } catch (err) {
         console.error("Erreur lors de la récupération de l'utilisateur par email:", err);
         throw new Error('Erreur de base de données');
@@ -103,7 +96,7 @@ export const createUser = async (
         // Hacher le mot de passe
         const hashedPassword = await bcrypt.hash(password, 10);
 
-        const newUser: Partial<User> = {
+        const newUser = {
             first_name: firstName,
             last_name: lastName,
             email: email,
@@ -113,9 +106,7 @@ export const createUser = async (
             permission: permission,
         };
         // Insérer un nouvel utilisateur dans la base de données
-        const result = await db.insert(userSchema).values(newUser).returning();
-
-        return result[0];
+        return await db.users.create({ data: omitUndefined(newUser) });
     } catch (err) {
         console.error("Erreur lors de la création de l'utilisateur:", err);
         throw new Error('Erreur de base de données');
@@ -129,15 +120,10 @@ export const comparePassword = async (enteredPassword: string, storedPassword: s
 
 export const updateUserStudent = async (firstName: string, lastName: string, email: string) => {
     try {
-        const result = await db
-            .update(userSchema)
-            .set({
-                first_name: firstName,
-                last_name: lastName,
-            })
-            .where(eq(userSchema.email, email));
-
-        return result.rows[0];
+        await db.users.updateMany({
+            where: { email: { equals: email } },
+            data: { first_name: firstName, last_name: lastName },
+        });
     } catch (err) {
         console.error("Erreur lors de la récupération et de l'update de l'utilisateur par email:", err);
         throw new Error('Erreur de base de données');
@@ -196,23 +182,21 @@ export const adminCreateUser = async (data: AdminCreateUserBody) => {
 
 export const getUsersAdmin = async () => {
     try {
-        const users = await db
-            .select({
-                userId: userSchema.id,
-                firstName: userSchema.first_name,
-                lastName: userSchema.last_name,
-                email: userSchema.email,
-                majeur: userSchema.majeur,
-                branch: userSchema.branch,
-                contact: userSchema.contact,
-                permission: userSchema.permission,
-                discord_id: userSchema.discord_id,
-                maker_battle_table: MakerBattleAttributionSchema.table,
-                maker_battle_team: MakerBattleAttributionSchema.maker_team_id,
-            })
-            .from(userSchema)
-            .leftJoin(MakerBattleAttributionSchema, eq(userSchema.id, MakerBattleAttributionSchema.user_id));
-        return users;
+        const users = await db.users.findMany({ include: { maker_battle_attribution: true } });
+
+        return users.map((user) => ({
+            userId: user.id,
+            firstName: user.first_name,
+            lastName: user.last_name,
+            email: user.email,
+            majeur: user.majeur,
+            branch: user.branch,
+            contact: user.contact,
+            permission: user.permission,
+            discord_id: user.discord_id,
+            maker_battle_table: user.maker_battle_attribution?.table ?? null,
+            maker_battle_team: user.maker_battle_attribution?.maker_team_id ?? null,
+        }));
     } catch (err) {
         console.error('Erreur lors de la récupération des utilisateurs ', err);
         throw new Error('Erreur de base de données');
@@ -221,16 +205,17 @@ export const getUsersAdmin = async () => {
 
 export const getUsers = async () => {
     try {
-        const users = await db
-            .select({
-                userId: userSchema.id,
-                firstName: userSchema.first_name,
-                lastName: userSchema.last_name,
-                permission: userSchema.permission,
-                email: userSchema.email,
-            })
-            .from(userSchema);
-        return users;
+        const users = await db.users.findMany({
+            select: { id: true, first_name: true, last_name: true, permission: true, email: true },
+        });
+
+        return users.map(({ id, first_name, last_name, permission, email }) => ({
+            userId: id,
+            firstName: first_name,
+            lastName: last_name,
+            permission,
+            email,
+        }));
     } catch (err) {
         console.error('Erreur lors de la récupération des utilisateurs ', err);
         throw new Error('Erreur de base de données');
@@ -239,15 +224,11 @@ export const getUsers = async () => {
 
 export const getUserContactInformation = async (userId: number) => {
     try {
-        const user = await db
-            .select({
-                userId: userInformationSchema.user_id,
-                emergency_contact_name: userInformationSchema.emergency_contact_name,
-                emergency_contact_phone: userInformationSchema.emergency_contact_phone,
-            })
-            .from(userInformationSchema)
-            .where(eq(userInformationSchema.user_id, userId));
-        return user[0];
+        const contact = await db.user_informations.findUnique({ where: { user_id: userId } });
+        if (!contact) return undefined;
+
+        const { user_id, ...emergencyContact } = contact;
+        return { userId: user_id, ...emergencyContact };
     } catch (err) {
         console.error("Erreur lors de la récupération des informations de contact de l'utilisateur ", err);
         throw new Error('Erreur de base de données');
@@ -264,24 +245,16 @@ export const createUserContactInformation = async (userId: number, contact: Crea
             throw new Error("Le numéro de téléphone du contact d'urgence n'est pas valide.");
         }
 
-        const newContactInfo = {
-            user_id: userId,
+        const contactInfo = {
             emergency_contact_name: contact.emergency_contact_name,
             emergency_contact_phone: contact.emergency_contact_phone,
         };
 
-        const result = await db
-            .insert(userInformationSchema)
-            .values(newContactInfo)
-            .onConflictDoUpdate({
-                target: userInformationSchema.user_id,
-                set: {
-                    emergency_contact_name: contact.emergency_contact_name,
-                    emergency_contact_phone: contact.emergency_contact_phone,
-                },
-            })
-            .returning();
-        return result[0];
+        return await db.user_informations.upsert({
+            where: { user_id: userId },
+            create: { user_id: userId, ...contactInfo },
+            update: contactInfo,
+        });
     } catch (err) {
         console.error("Erreur lors de la création des informations de contact de l'utilisateur:", err);
         throw new Error('Erreur de base de données');
@@ -290,13 +263,10 @@ export const createUserContactInformation = async (userId: number, contact: Crea
 
 export const getCurrentUserOnboardingStatus = async (userId: number) => {
     try {
-        const [user] = await db
-            .select({
-                vss_form: userSchema.vss_form,
-                permission: userSchema.permission,
-            })
-            .from(userSchema)
-            .where(eq(userSchema.id, userId));
+        const user = await db.users.findUnique({
+            where: { id: userId },
+            select: { vss_form: true, permission: true, user_informations: { select: { user_id: true } } },
+        });
 
         if (user.permission != 'Nouveau') {
             return {
@@ -306,17 +276,10 @@ export const getCurrentUserOnboardingStatus = async (userId: number) => {
             };
         }
 
-        const [contactInformation] = await db
-            .select({
-                userId: userInformationSchema.user_id,
-            })
-            .from(userInformationSchema)
-            .where(eq(userInformationSchema.user_id, userId));
-
-        const vssForm = user?.vss_form ?? 'pending';
+        const vssForm = user.vss_form ?? 'pending';
 
         return {
-            hasemergencyContactInformation: Boolean(contactInformation),
+            hasemergencyContactInformation: Boolean(user.user_informations),
             vss_form: vssForm,
             needsVssForm: vssForm === 'pending' || vssForm === 'toretry',
         };
@@ -328,28 +291,23 @@ export const getCurrentUserOnboardingStatus = async (userId: number) => {
 
 export const getVssQuestionnaire = async () => {
     try {
-        const questions = await db.select().from(vssqcmquestionSchema);
-        const answers = await db.select().from(vssqcmanswerSchema);
+        const questions = await db.vssqcmquestion.findMany({
+            include: { answers: { orderBy: { id: 'asc' } } },
+            orderBy: { id: 'asc' },
+        });
 
-        return questions
-            .slice()
-            .sort((firstQuestion, secondQuestion) => firstQuestion.id - secondQuestion.id)
-            .map((question) => ({
-                id: question.id,
-                question: question.question,
-                questionEn: question.question_en ?? undefined,
-                points: question.points,
-                type: question.type,
-                answers: answers
-                    .slice()
-                    .sort((firstAnswer, secondAnswer) => firstAnswer.id - secondAnswer.id)
-                    .filter((answer) => answer.questionid === question.id)
-                    .map((answer) => ({
-                        id: answer.id,
-                        answer: answer.answer,
-                        answerEn: answer.answer_en ?? undefined,
-                    })),
-            }));
+        return questions.map((question) => ({
+            id: question.id,
+            question: question.question,
+            questionEn: question.question_en ?? undefined,
+            points: question.points,
+            type: question.type,
+            answers: question.answers.map((answer) => ({
+                id: answer.id,
+                answer: answer.answer,
+                answerEn: answer.answer_en ?? undefined,
+            })),
+        }));
     } catch (err) {
         console.error('Erreur lors de la récupération du questionnaire VSS:', err);
         throw new Error('Erreur de base de données');
@@ -358,12 +316,7 @@ export const getVssQuestionnaire = async () => {
 
 export const submitVssQuestionnaire = async (userId: number, payload: VssSubmissionPayload) => {
     try {
-        const [user] = await db
-            .select({
-                vss_form: userSchema.vss_form,
-            })
-            .from(userSchema)
-            .where(eq(userSchema.id, userId));
+        const user = await db.users.findUnique({ where: { id: userId }, select: { vss_form: true } });
 
         if (!user) {
             throw new Error('Utilisateur introuvable');
@@ -377,15 +330,7 @@ export const submitVssQuestionnaire = async (userId: number, payload: VssSubmiss
             };
         }
 
-        const questions = await db.select().from(vssqcmquestionSchema);
-        const answers = await db.select().from(vssqcmanswerSchema);
-
-        const answersByQuestion = new Map<number, typeof answers>();
-        for (const answer of answers) {
-            const currentAnswers = answersByQuestion.get(answer.questionid) ?? [];
-            currentAnswers.push(answer);
-            answersByQuestion.set(answer.questionid, currentAnswers);
-        }
+        const questions = await db.vssqcmquestion.findMany({ include: { answers: true } });
 
         const responsesByQuestion = new Map<number, Set<number>>();
         for (const response of payload.answers ?? []) {
@@ -403,8 +348,7 @@ export const submitVssQuestionnaire = async (userId: number, payload: VssSubmiss
         const maxScore = questions.reduce((total, question) => total + question.points, 0);
 
         for (const question of questions) {
-            const questionAnswers = answersByQuestion.get(question.id) ?? [];
-            const correctAnswerIds = questionAnswers.filter((answer) => answer.is_correct).map((answer) => answer.id);
+            const correctAnswerIds = question.answers.filter((answer) => answer.is_correct).map((answer) => answer.id);
             const selectedAnswerIds = Array.from(responsesByQuestion.get(question.id) ?? []);
 
             const isCorrect =
@@ -421,26 +365,19 @@ export const submitVssQuestionnaire = async (userId: number, payload: VssSubmiss
             status = user.vss_form === 'toretry' ? 'rejected' : 'toretry';
         }
 
-        const [updatedUser] = await db
-            .update(userSchema)
-            .set({ vss_form: status })
-            .where(eq(userSchema.id, userId))
-            .returning({
-                vss_form: userSchema.vss_form,
-                email: userSchema.email,
-                firstName: userSchema.first_name,
-                lastName: userSchema.last_name,
-            });
+        const updatedUser = await db.users.update({ where: { id: userId }, data: { vss_form: status } });
 
         if (status == 'validated') {
             addUserToRespondentStudentsList({
-                ...updatedUser,
+                email: updatedUser.email,
+                firstName: updatedUser.first_name,
+                lastName: updatedUser.last_name,
             });
         }
         return {
             score,
             maxScore,
-            status: updatedUser?.vss_form ?? status,
+            status: updatedUser.vss_form,
         };
     } catch (err) {
         console.error('Erreur lors de la soumission du questionnaire VSS:', err);
@@ -450,39 +387,27 @@ export const submitVssQuestionnaire = async (userId: number, payload: VssSubmiss
 
 export const getUsersAll = async () => {
     try {
-        const users = await db.select().from(userSchema);
+        const users = await db.users.findMany({
+            include: {
+                user_roles: { select: { role: { select: { id: true, name: true } } } },
+                user_teams: { select: { team: { include: { team_faction: { select: { faction: true } } } } } },
+            },
+        });
 
-        const userWithTeam = await Promise.all(
-            users.map(async (user) => {
-                const roles = await getUserRoles(user.id);
-                let teamId = await getUserTeam(user.id);
-                teamId = teamId ?? null;
+        return users.map(({ user_roles, user_teams, ...user }) => {
+            const team = user_teams[0]?.team;
+            const faction = team?.team_faction[0]?.faction;
 
-                let teamName: string | null = null;
-                let factionId: number | null = null;
-                let factionName: string | null = null;
-
-                if (teamId) {
-                    const team = await getTeam(teamId);
-                    teamName = team?.teamName ?? null;
-
-                    factionId = await getTeamFaction(teamId);
-                    const faction = await getFaction(factionId);
-                    factionName = faction?.name ?? null;
-                }
-
-                return {
-                    ...user,
-                    teamId,
-                    teamName,
-                    factionId,
-                    factionName,
-                    roles,
-                };
-            }),
-        );
-
-        return userWithTeam;
+            return {
+                ...user,
+                teamId: team?.id ?? null,
+                teamName: team?.name ?? null,
+                // 0 : l'utilisateur a une équipe, mais elle n'a pas de faction
+                factionId: team ? (faction?.id ?? 0) : null,
+                factionName: faction?.name ?? null,
+                roles: user_roles.map(({ role }) => ({ roleId: role.id, roleName: role.name })),
+            };
+        });
     } catch (err) {
         console.error('Erreur lors de la récupération des utilisateurs ', err);
         throw new Error('Erreur de base de données');
@@ -491,17 +416,18 @@ export const getUsersAll = async () => {
 
 export const getUsersbyPermission = async (permission: string) => {
     try {
-        const users = await db
-            .select({
-                userId: userSchema.id,
-                firstName: userSchema.first_name,
-                lastName: userSchema.last_name,
-                email: userSchema.email,
-                branch: userSchema.branch,
-            })
-            .from(userSchema)
-            .where(eq(userSchema.permission, permission));
-        return users;
+        const users = await db.users.findMany({
+            where: { permission },
+            select: { id: true, first_name: true, last_name: true, email: true, branch: true },
+        });
+
+        return users.map(({ id, first_name, last_name, email, branch }) => ({
+            userId: id,
+            firstName: first_name,
+            lastName: last_name,
+            email,
+            branch,
+        }));
     } catch (err) {
         console.error('Erreur lors de la récupération des utilisateurs ', err);
         throw new Error('Erreur de base de données');
@@ -510,14 +436,7 @@ export const getUsersbyPermission = async (permission: string) => {
 
 export const updateUserPassword = async (userId: number, password: string) => {
     try {
-        const result = await db
-            .update(userSchema)
-            .set({
-                password: password,
-            })
-            .where(eq(userSchema.id, userId));
-
-        return result.rows[0];
+        await db.users.updateMany({ where: { id: userId }, data: { password } });
     } catch (err) {
         console.error("Erreur lors de la récupération et de l'update de l'utilisateur par email:", err);
         throw new Error('Erreur de base de données');
@@ -526,15 +445,7 @@ export const updateUserPassword = async (userId: number, password: string) => {
 
 export const updateUserInfoByUserId = async (userId: number, branch?: string, contact?: string) => {
     try {
-        const result = await db
-            .update(userSchema)
-            .set({
-                branch: branch,
-                contact: contact,
-            })
-            .where(eq(userSchema.id, userId));
-
-        return result;
+        return await db.users.updateMany({ where: { id: userId }, data: omitUndefined({ branch, contact }) });
     } catch (err) {
         console.error('Erreur lors de la mise à jour des infos utilisateur:', err);
         throw new Error('Erreur de base de données');
@@ -543,13 +454,15 @@ export const updateUserInfoByUserId = async (userId: number, branch?: string, co
 
 export const updateUserByAdmin = async (userId: number, updates: Partial<User>) => {
     try {
-        if (Object.keys(updates).length === 0) {
+        // Le front envoie tout son formulaire, et Prisma rejette les champs qui ne sont pas des colonnes
+        const userFields = Object.keys(Prisma.UsersScalarFieldEnum);
+        const data = Object.fromEntries(Object.entries(updates).filter(([field]) => userFields.includes(field)));
+
+        if (Object.keys(data).length === 0) {
             throw new Error('Aucune donnée à mettre à jour');
         }
 
-        const result = await db.update(userSchema).set(updates).where(eq(userSchema.id, userId));
-
-        return result;
+        return await db.users.updateMany({ where: { id: userId }, data });
     } catch (err) {
         console.error("Erreur lors de la mise à jour par l'admin:", err);
         throw new Error('Erreur de base de données');
@@ -558,17 +471,9 @@ export const updateUserByAdmin = async (userId: number, updates: Partial<User>) 
 
 export const deleteUserById = async (userId: number) => {
     try {
-        const user_registration_token = await db
-            .select({ user_id: registrationSchema.user_id })
-            .from(registrationSchema)
-            .where(eq(registrationSchema.user_id, userId));
+        await db.registration_tokens.deleteMany({ where: { user_id: userId } });
 
-        if (user_registration_token.length > 0) {
-            await db.delete(registrationSchema).where(eq(registrationSchema.user_id, userId));
-        }
-
-        const result = await db.delete(userSchema).where(eq(userSchema.id, userId));
-        return result;
+        return await db.users.deleteMany({ where: { id: userId } });
     } catch (err) {
         console.error("Erreur lors de la suppression de l'utilisateur:", err);
         throw new Error('Erreur de base de données');

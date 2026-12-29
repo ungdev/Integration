@@ -13,6 +13,7 @@ export const initEvent = async () => {
                 wei_open: false,
                 food_open: false,
                 chall_open: false,
+                maker_battle_group_open: false,
             },
         });
     }

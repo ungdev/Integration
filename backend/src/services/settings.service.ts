@@ -7,7 +7,7 @@ export const settingColumns = {
     wei: 'wei_open',
     food: 'food_open',
     challenge: 'chall_open',
-    makerBattleGroup: 'chall_open', // FIXME: partage la colonne de `challenge`, comme avec Drizzle
+    makerBattleGroup: 'maker_battle_group_open',
 } as const;
 
 export type Setting = keyof typeof settingColumns;
@@ -29,7 +29,7 @@ export const settingDefinitions: SettingDefinition[] = [
     {
         key: 'makerBattleGroup',
         label: 'Groupes de défis TC & Branche (Affichage des groupes)',
-        column: 'chall_open',
+        column: 'maker_battle_group_open',
         roles: [],
     },
 ];

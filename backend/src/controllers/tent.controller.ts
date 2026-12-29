@@ -3,6 +3,7 @@ import * as tent_service from '../services/tent.service';
 import { getUserById } from '../services/user.service';
 import { Error, Ok } from '../shared/http/responses';
 import { email_from } from '../shared/secrets/secrets';
+import { getErrorMessage } from '../shared/utils/getErrorMessage';
 import type { AppRequestHandler } from '../types/http';
 import type { CreateTentBody, ToggleTentBody } from '../dto/tent.dto';
 
@@ -17,8 +18,8 @@ export const createTent: AppRequestHandler<CreateTentBody> = async (req, res) =>
     try {
         await tent_service.createTent(userId1, Number(userId2));
         Ok(res, { msg: 'Tente réservée avec succès.' });
-    } catch (err: any) {
-        Error(res, { msg: err.message || 'Erreur lors de la création de la tente.' });
+    } catch (err: unknown) {
+        Error(res, { msg: getErrorMessage(err, 'Erreur lors de la création de la tente.') });
     }
 };
 
@@ -102,10 +103,10 @@ export const toggleTentConfirmation: AppRequestHandler<ToggleTentBody> = async (
         Ok(res, {
             msg: confirmed ? 'Tente validée et email envoyé.' : 'Tente invalidée et email envoyé.',
         });
-    } catch (err: any) {
+    } catch (err: unknown) {
         console.error(err);
         Error(res, {
-            msg: err.message || "Erreur lors de la mise à jour ou de l'envoi d'email.",
+            msg: getErrorMessage(err, "Erreur lors de la mise à jour ou de l'envoi d'email."),
         });
     }
 };

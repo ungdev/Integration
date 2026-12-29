@@ -210,7 +210,7 @@ export const resetPasswordUser: AppRequestHandler<RegistrationBody> = async (req
 
     try {
         // Vérifiez et décodez le token
-        const decoded: any = verify(token, jwtSecret);
+        const decoded = verify(token, jwtSecret) as { userId: number };
 
         // Trouvez l'utilisateur par ID
         const user = await user_service.getUserById(decoded.userId);
